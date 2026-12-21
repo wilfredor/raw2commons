@@ -1,0 +1,8 @@
+# The versions the tool's venv on Toolforge had when the image was first built (21 December 2026).
+ExifRead==3.5.1
+imagecodecs==2026.11.11
+numpy==2.5.5
+pyexiv2==2.16.1
+rawpy==0.28.0
+requests==2.34.2
+tifffile==2026.12.12

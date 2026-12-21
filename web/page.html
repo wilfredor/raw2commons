@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Import from Internet Archive</title>
+<style>
+:root{--blue:#36c;--line:#e2e2de}
+body{font:15px/1.5 system-ui,-apple-system,sans-serif;margin:0;background:#f6f6f4;color:#202122}
+.wrap{max-width:980px;margin:0 auto;padding:0 20px}
+header{background:#fff;border-bottom:1px solid var(--line)}
+header .wrap{display:flex;align-items:center;gap:16px;min-height:60px}
+h1{font-size:19px;margin:0;flex:1}
+h2{font-size:17px;margin:28px 0 10px}
+.intro{background:#fff;border-bottom:1px solid var(--line);color:#54595d;font-size:14px}.intro p{margin:0;padding:10px 0 14px;max-width:760px}
+.who{color:#54595d;font-size:14px}
+.card{background:#fff;border:1px solid var(--line);border-radius:8px;padding:20px;margin-top:20px}
+button{font:inherit;padding:8px 18px;border-radius:6px;border:1px solid var(--blue);background:var(--blue);color:#fff;cursor:pointer}
+button.quiet{background:#fff;color:var(--blue)}
+button:disabled{opacity:.5;cursor:default}
+input{font:inherit;padding:8px 10px;border:1px solid #a2a9b1;border-radius:6px;width:240px}
+.stats{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-end}
+.n{font-size:24px;font-weight:600;line-height:1.1}.l{font-size:12px;color:#54595d;text-transform:uppercase;letter-spacing:.04em}
+.bar{height:6px;background:#eaecf0;border-radius:3px;margin:16px 0 8px;overflow:hidden}.bar div{height:6px;background:var(--blue);width:0;transition:width .5s}
+.dim{color:#72777d}.ok{color:#14866d}.bad{color:#d33}
+table{border-collapse:collapse;width:100%}
+td{padding:7px 8px;border-top:1px solid #eaecf0;vertical-align:middle}
+td img{width:96px;height:64px;object-fit:cover;display:block;background:#eaecf0;border-radius:3px}
+a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+.err{color:#d33;margin-top:8px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+p{margin:6px 0}
+</style></head><body>
+<header><div class="wrap"><h1>Import from Internet Archive</h1><span class="who" id="who"></span></div></header>
+<div class="intro"><div class="wrap"><p>Brings the camera raw files you keep at Internet Archive to Wikimedia Commons. It finds the raw file of each photo you already uploaded to Commons, by the camera serial number and the exact moment of the shot, develops it without any adjustment and uploads it as a TIFF next to that photo, with the same description, so anyone can work from your original.</p></div></div>
+<div class="wrap" id="app"><p class="dim" style="margin-top:20px">Loading…</p></div>
+<script>
+var D=null, busy=false;
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function wiki(t){return 'https://commons.wikimedia.org/wiki/'+encodeURI(t.replace(/ /g,'_')).replace(/\?/g,'%3F')}
+function thumb(t){return 'https://commons.wikimedia.org/w/index.php?title=Special:FilePath/'+encodeURIComponent(t.replace(/^File:/,''))+'&width=200'}
+function dur(s){if(s==null)return '–';var h=Math.floor(s/3600),m=Math.round(s%3600/60);return h?h+' h '+m+' min':m+' min'}
+function when(s){return s?new Date(s*1000).toLocaleString():''}
+function post(path,body){busy=true;return fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'raw2commons'},body:JSON.stringify(body||{})})
+  .then(function(r){return r.json()}).then(function(d){busy=false;if(d.error)alertBox(d.error);load();return d})}
+function alertBox(t){var e=document.getElementById('err');if(e)e.textContent=t}
+
+function signedOut(){
+  return '<div class="card"><h2 style="margin-top:0">How it works</h2>'+
+  '<p>1. Sign in with your Wikimedia account. 2. Give the user name of your Internet Archive account. '+
+  '3. Look at what it found, and start. You can pause it and carry on later.</p>'+
+  '<p class="dim">Only your own photos are used: the JPG must have been uploaded by you as your own work. Panoramas and stacks, made of several raw files, are left out.</p>'+
+  '<p class="dim">Uploads are made under your own account. The tool never sees your password.</p>'+
+  '<p style="margin-top:16px"><a href="login"><button>Sign in with Wikimedia</button></a></p></div>'}
+
+function askIA(job){
+  return '<div class="card"><h2 style="margin-top:0">Your Internet Archive account</h2>'+
+  '<p>The user name of the Internet Archive account that holds your raw files (as in archive.org/details/<b>@name</b>).</p>'+
+  '<div class="row" style="margin-top:12px"><input id="ia" placeholder="@name" value="'+esc(job.ia_user?'@'+job.ia_user:'')+'">'+
+  '<button onclick="scan()">Find my raw files</button></div><div class="err" id="err">'+esc(job.error||'')+'</div></div>'}
+
+function scanning(job){
+  var s=job.scan||{}, t='Starting…';
+  if(s.step=='items') t='Listing your Internet Archive items: '+(s.done||0)+' of '+(s.items||'?')+', '+(s.raws||0)+' raw files so far.';
+  if(s.step=='raws') t='Reading the EXIF of your raw files: '+s.done+' of '+s.raws+'.';
+  if(s.step=='commons') t='Reading your uploads on Commons: '+s.files+' so far.';
+  var pct=s.step=='raws'&&s.raws?100*s.done/s.raws:s.step=='commons'?100:5;
+  return '<div class="card"><h2 style="margin-top:0">Looking for your raw files at @'+esc(job.ia_user)+'</h2><p>'+t+'</p>'+
+  '<div class="bar"><div style="width:'+pct+'%"></div></div><p class="dim">You can close this page: the scan goes on.</p></div>'}
+
+function scanned(d){
+  var s=d.job.scan||{};
+  var h='<div class="card"><h2 style="margin-top:0">'+s.matches+' of your photos have their raw file at @'+esc(d.job.ia_user)+'</h2>'+
+  (d.total-d.pending?'<p>'+(d.total-d.pending)+' of them are already done and will not be uploaded again: <b>'+d.pending+' new</b>.</p>':'')+
+  '<p class="dim">'+s.raws+' raw files in '+s.items+' items, '+s.files+' files of yours on Commons. Panoramas, stacks and photos whose time does not match exactly are left out.</p>'+
+  '<div class="row" style="margin-top:14px"><button onclick="post(\'api/start\')"'+(d.pending?'':' disabled')+'>'+(d.pending==s.matches?'Upload all '+s.matches:'Upload the '+d.pending+' new')+'</button>'+
+  '<button class="quiet" onclick="rescan()">Scan again</button></div><div class="err" id="err"></div></div>';
+  if(d.preview.length) h+='<h2>The first ones</h2><div class="card"><table>'+d.preview.map(function(r){
+    return '<tr><td><a href="'+wiki(r.title)+'"><img loading="lazy" src="'+thumb(r.title)+'"></a></td><td><a href="'+wiki(r.title)+'">'+esc(r.title.replace(/^File:/,''))+
+    '</a><br><span class="dim">'+esc(r.raw)+' at '+esc(r.item)+', '+r.mb+' MB</span></td></tr>'}).join('')+'</table></div>';
+  return h}
+
+function running(d){
+  var j=d.job, c=d.counts, up=(c.uploaded||0)+(c.exists||0), done=d.total-d.pending;
+  var now=j.phase=='finished'?'All done.':j.phase=='needs_login'?'<span class="bad">'+esc(j.error||'Your sign-in has expired.')+' <a href="login">Sign in again</a> and it carries on.</span>':
+    j.paused?(j.current?'Pausing after this photo…':'Paused.'):j.current?'Now: <a href="'+wiki(j.current.file)+'">'+esc(j.current.file.replace(/^File:/,''))+'</a> <span class="dim">('+esc(j.current.raw)+')</span>':'Waiting for its turn…';
+  var ctl=j.phase=='finished'?'<button class="quiet" onclick="rescan()">Scan again for new raw files</button>':j.paused?'<button onclick="post(\'api/pause\',{pause:false})">Resume</button>':'<button class="quiet" onclick="post(\'api/pause\',{pause:true})">Pause</button>';
+  if(c.failed) ctl+=' <button class="quiet" onclick="post(\'api/retry\')">Try the '+c.failed+' failed again</button>';
+  var h='<div class="card"><div class="stats">'+
+  '<div><div class="n ok">'+up+'</div><div class="l">uploaded</div></div>'+
+  '<div><div class="n">'+d.pending+'</div><div class="l">to go</div></div>'+
+  '<div><div class="n">'+(c.skipped||0)+'</div><div class="l">left out</div></div>'+
+  '<div><div class="n'+(c.failed?' bad':'')+'">'+(c.failed||0)+'</div><div class="l">failed</div></div>'+
+  '<div><div class="n">'+(j.paused||j.phase=='finished'?'–':dur(d.eta))+'</div><div class="l">time left</div></div>'+
+  '<div style="flex:1;text-align:right">'+ctl+'</div></div>'+
+  '<div class="bar"><div style="width:'+(d.total?100*done/d.total:0)+'%"></div></div><p>'+now+'</p><div class="err" id="err"></div></div>';
+  if(d.rows.length) h+='<h2>Done so far</h2><div class="card"><table>'+d.rows.map(function(r){
+    var f=r.file||r.jpg, res=r.result=='uploaded'?'<span class="ok">uploaded</span>, '+r.mb+' MB':
+      r.result=='failed'?'<span class="bad">failed</span><br><span class="dim">'+esc(r.why)+'</span>':
+      r.result=='skipped'?'left out<br><span class="dim">'+esc(r.why)+'</span>':'<span class="dim">'+(r.result=='exists'?'was there already':'the JPG is gone')+'</span>';
+    return '<tr><td>'+(r.result=='uploaded'||r.result=='exists'?'<a href="'+wiki(f)+'"><img loading="lazy" src="'+thumb(f)+'"></a>':'')+'</td>'+
+    '<td><a href="'+wiki(f)+'">'+esc(f.replace(/^File:/,''))+'</a><br><span class="dim">raw of <a href="'+wiki(r.jpg)+'">'+esc(r.jpg.replace(/^File:/,''))+'</a></span></td>'+
+    '<td>'+res+'</td><td class="dim" style="white-space:nowrap">'+when(r.at)+'</td></tr>'}).join('')+'</table></div>';
+  return h}
+
+function render(){
+  var a=document.getElementById('app'), d=D;
+  document.getElementById('who').innerHTML=d.signed_in?esc(d.user)+' · <a href="#" onclick="post(\'logout\').then(function(){location.reload()});return false">sign out</a>':'';
+  if(!d.signed_in){a.innerHTML=signedOut();return}
+  var p=d.job.phase;
+  if(again&&p!='scan'&&p!='scanning'){a.innerHTML=askIA(d.job);return}
+  again=false;
+  if(p=='scan'||p=='scanning') a.innerHTML=scanning(d.job);
+  else if(p=='scanned') a.innerHTML=scanned(d);
+  else if(p=='running'||p=='finished'||(p=='needs_login'&&d.total)) a.innerHTML=running(d);
+  else a.innerHTML=askIA(d.job);
+}
+function scan(){post('api/scan',{ia:document.getElementById('ia').value}).then(function(d){if(!d.error)again=false})}
+var again=false;
+function rescan(){again=true;render()}
+function load(){fetch('api/me').then(function(r){return r.json()}).then(function(d){
+  var typing=document.activeElement&&document.activeElement.id=='ia';
+  D=d; if(!typing&&!busy) render()})}
+load(); setInterval(load,10000);
+</script></body></html>

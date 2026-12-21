@@ -1,0 +1,6 @@
+# System packages of the image, installed by the heroku/deb-packages buildpack (Ubuntu 24.04).
+[_]
+schema-version = "0.2"
+
+[com.heroku.buildpacks.deb-packages]
+install = ["ffmpeg"]

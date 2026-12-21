@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+queue.json
+oauth*.cnf
+flask.key
+data/
+work/
+*.bak-*
