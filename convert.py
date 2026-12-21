@@ -1,6 +1,6 @@
 """The camera-raw converter's shared parts: what the web page (web/app.py) and the continuous job
 (converter.py) agree on. They talk only through files: ~/data/convert/<uid>/<id>/job.json plus the
-raw, the developed file and the preview. Imports without rawpy or pyexiv2: the webservice has neither.
+raw, the developed file and the preview. Imports without rawpy or pyexiv2: the webservice has neither (nor ffmpeg: video.py only runs it when asked).
 """
 import fcntl
 import hashlib
@@ -10,6 +10,7 @@ import secrets
 import time
 
 import r2c
+from video import VIDEO_EXTENSIONS
 
 ROOT = os.path.join(r2c.HOME, 'data', 'convert')
 TOKENS = os.path.join(r2c.HOME, 'data', 'tokens.json')  # sha256 of a token -> uid
@@ -17,10 +18,13 @@ TOKENS = os.path.join(r2c.HOME, 'data', 'tokens.json')  # sha256 of a token -> u
 RAW_EXTENSIONS = ('nef', 'nrw', 'cr2', 'cr3', 'arw', 'srf', 'sr2', 'dng', 'orf', 'rw2', 'pef', 'raf', 'srw',
                   'erf', '3fr', 'iiq')
 # format -> extensions its target name may have
-TARGETS = {'tiff16': ('tif', 'tiff'), 'tiff8': ('tif', 'tiff'), 'png16': ('png',), 'jpeg': ('jpg', 'jpeg')}
+TARGETS = {'tiff16': ('tif', 'tiff'), 'tiff8': ('tif', 'tiff'), 'png16': ('png',), 'jpeg': ('jpg', 'jpeg'),
+           'webm': ('webm',)}
+VIDEO_FORMATS = ('webm',)    # the formats of a video; every other one is a raw's
 CHUNK = 16 * 1024 * 1024
 SLACK = 64 * 1024            # what a PUT may weigh over a piece (headers of a multipart-less body are none)
-MAX_SIZE = 1 << 30
+MAX_SIZE = 1 << 30           # a raw
+MAX_VIDEO_SIZE = 4 << 30     # a video
 MAX_OPEN = 6                 # unfinished conversions per user
 KEEP = 48 * 3600             # the stash lives 48 h, so does everything here
 MAX_TOKENS = 5
@@ -120,6 +124,14 @@ def ext_of(name):
     return name.rsplit('.', 1)[-1].lower() if '.' in name else ''
 
 
+def kind_of(name):
+    """'raw', 'video' or None for a file name."""
+    if not isinstance(name, str):
+        return None
+    e = ext_of(name)
+    return 'raw' if e in RAW_EXTENSIONS else 'video' if e in VIDEO_EXTENSIONS else None
+
+
 def job_dir(uid, job_id):
     if not ID.match(str(job_id)):
         raise ApiError('converter-notfound', 'No such conversion.', 404)
@@ -167,14 +179,18 @@ def user_jobs(uid):
 
 def new_job(uid, name, size, fmt, target):
     """Validates the request and creates the job. Raises ApiError."""
-    if not isinstance(name, str) or ext_of(name) not in RAW_EXTENSIONS:
-        raise ApiError('converter-unsupported', 'That is not a camera raw file this converter reads.')
-    if fmt not in TARGETS:
-        raise ApiError('converter-badrequest', 'Unknown format.')
+    kind = kind_of(name)
+    if kind is None:
+        raise ApiError('converter-unsupported', 'That is not a camera raw file or a video this converter reads.')
+    if fmt not in TARGETS or (fmt in VIDEO_FORMATS) != (kind == 'video'):
+        # a video asked for as a TIFF, or a raw as a WebM: neither is a thing this converter makes
+        raise ApiError('converter-badrequest', 'Unknown format.' if fmt not in TARGETS else
+                       'That format does not go with this kind of file.')
     if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
         raise ApiError('converter-badrequest', 'The size must be a number of bytes.')
-    if size > MAX_SIZE:
-        raise ApiError('converter-too-big', 'The converter takes files up to 1 GiB.', 413)
+    if size > (MAX_VIDEO_SIZE if kind == 'video' else MAX_SIZE):
+        raise ApiError('converter-too-big', 'The converter takes %s up to %d GiB.' % (
+            'videos' if kind == 'video' else 'files', (MAX_VIDEO_SIZE if kind == 'video' else MAX_SIZE) >> 30), 413)
     if (not isinstance(target, str) or not target or len(target.encode('utf-8')) > NAME_MAX
             or re.search(r'[/\\\x00-\x1f]', target) or ext_of(target) not in TARGETS[fmt]):
         raise ApiError('converter-badrequest', 'The target name must end in %s.' % ' or '.join(
@@ -189,7 +205,7 @@ def new_job(uid, name, size, fmt, target):
     os.makedirs(jdir)
     now = int(time.time())
     job = dict(id=job_id, uid=int(uid), name=name[:NAME_MAX], size=size, format=fmt, target=target,
-               ext=ext_of(name), state=RECEIVING, received=0, progress=None, filekey=None,
+               kind=kind, ext=ext_of(name), state=RECEIVING, received=0, progress=None, filekey=None,
                stashed_size=None, meta=None, error=None, code=None, preview=None, created=now, changed=now)
     r2c.save(os.path.join(jdir, 'job.json'), job)
     return job

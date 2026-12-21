@@ -13,12 +13,14 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = tempfile.mkdtemp(prefix='r2c-test-')
 os.environ['HOME'] = HOME  # r2c and convert keep their data under ~
+os.environ.pop('TOOL_DATA_DIR', None)  # which r2c prefers when Toolforge sets it
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, 'web'))
 
 import convert  # noqa: E402
 import converter  # noqa: E402
 import r2c  # noqa: E402
+import video  # noqa: E402
 import app as webapp  # noqa: E402
 
 SAMPLE = os.environ.get('RAW_SAMPLE') or os.path.join(HERE, '..', 'rawsample', 'se.dng')
@@ -334,8 +336,10 @@ class Upload(Api):
                                   'stashed_size', 'meta', 'error', 'code'})
 
     def test_rejections(self):
-        r = self.create(name='movie.mp4')
+        r = self.create(name='notes.txt')
         self.assertEqual((r.status_code, r.get_json()['code']), (400, 'converter-unsupported'))
+        r = self.create(name='movie.mp4')  # a video is a video: asked for as a TIFF it is the format that is wrong
+        self.assertEqual((r.status_code, r.get_json()['code']), (400, 'converter-badrequest'))
         r = self.create(size=(1 << 30) + 1)
         self.assertEqual((r.status_code, r.get_json()['code']), (413, 'converter-too-big'))
         self.assertEqual(self.create(size=1 << 30).status_code, 201)
@@ -914,6 +918,344 @@ class Stash(unittest.TestCase):
         c = self.commons([{'result': 'Success', 'filekey': 'k'}, {'result': 'Success'}])
         c.upload(self.f, 'a.tif', 'text', 'comment')
         self.assertNotIn('ignorewarnings', c.s.posts[0][0])
+
+
+# ---------------------------------------------------------------- video
+
+HAVE_FFMPEG = bool(shutil.which('ffmpeg') and shutil.which('ffprobe'))
+
+
+def pr_json(codec='h264', audio='aac', tags=None, stream_tags=None, w=1920, h=1080, rot=None, pix='yuv420p',
+            duration='2.0'):
+    """A sample of what ffprobe -print_format json says."""
+    v = {'index': 0, 'codec_type': 'video', 'codec_name': codec, 'width': w, 'height': h, 'pix_fmt': pix,
+         'tags': stream_tags or {}}
+    if rot is not None:
+        v['side_data_list'] = [{'side_data_type': 'Display Matrix', 'rotation': rot}]
+    streams = [v]
+    if audio:
+        streams.append({'index': 1, 'codec_type': 'audio', 'codec_name': audio, 'channels': 2})
+    return {'streams': streams, 'format': {'duration': duration, 'tags': tags or {}}}
+
+
+class VideoUpload(Api):
+    def test_a_video_job_stores_its_kind(self):
+        r = self.create(name='Clip.MOV', fmt='webm', target='Clip.webm', size=3 << 30)
+        self.assertEqual(r.status_code, 201)
+        job = convert.read(convert.job_dir(UID, r.get_json()['id']))
+        self.assertEqual((job['kind'], job['format'], job['ext']), ('video', 'webm', 'mov'))
+        r = self.create(name='IMG.NEF')
+        self.assertEqual(convert.read(convert.job_dir(UID, r.get_json()['id']))['kind'], 'raw')
+
+    def test_every_video_extension_is_taken(self):
+        self.assertEqual(video.VIDEO_EXTENSIONS, tuple(sorted(video.VIDEO_EXTENSIONS)))
+        for ext in video.VIDEO_EXTENSIONS:
+            r = self.create(name='A.' + ext.upper(), fmt='webm', target='A.webm')
+            self.assertEqual(r.status_code, 201, ext)
+            self.c.delete('/api/convert/' + r.get_json()['id'], headers=self.h)
+
+    def test_format_and_kind_must_go_together(self):
+        for bad in (dict(name='a.mp4', fmt='tiff16', target='a.tif'), dict(name='a.mp4', fmt='jpeg', target='a.jpg'),
+                    dict(name='a.NEF', fmt='webm', target='a.webm'),
+                    dict(name='a.mp4', fmt='webm', target='a.mp4'), dict(name='a.mp4', fmt='webm', target='a.tif'),
+                    dict(name='a.mp4', fmt='webm', target='')):
+            r = self.create(**bad)
+            self.assertEqual((r.status_code, r.get_json()['code']), (400, 'converter-badrequest'), bad)
+
+    def test_size_limits_are_per_kind(self):
+        ok = self.create(name='a.mp4', fmt='webm', target='a.webm', size=4 << 30)
+        self.assertEqual(ok.status_code, 201)
+        self.c.delete('/api/convert/' + ok.get_json()['id'], headers=self.h)
+        r = self.create(name='a.mp4', fmt='webm', target='a.webm', size=(4 << 30) + 1)
+        self.assertEqual((r.status_code, r.get_json()['code']), (413, 'converter-too-big'))
+        r = self.create(name='a.nef', size=(1 << 30) + 1)
+        self.assertEqual((r.status_code, r.get_json()['code']), (413, 'converter-too-big'))
+
+    def test_the_total_cap_still_counts_videos(self):
+        for _ in range(3):
+            self.assertEqual(self.create(name='a.mp4', fmt='webm', target='a.webm', size=4 << 30).status_code, 201)
+        r = self.create(name='a.mp4', fmt='webm', target='a.webm', size=1)
+        self.assertEqual((r.status_code, r.get_json()['code']), (429, 'converter-busy'))
+
+
+class VideoMeta(unittest.TestCase):
+    def test_iso6709(self):
+        self.assertEqual(video.parse_iso6709('+46.8083-071.2000+050.000/'), (46.8083, -71.2))
+        self.assertEqual(video.parse_iso6709('-33.8688+151.2093/'), (-33.8688, 151.2093))
+        for bad in (None, '', 'nonsense', '+95.0000+010.0000/', '+46.0+200.0/', '+4648.5-07112.0/'):
+            self.assertEqual(video.parse_iso6709(bad), (None, None), bad)
+
+    def test_meta_of_a_phone_clip(self):
+        meta = video.video_meta(pr_json(tags={
+            'creation_time': '2024-05-01T14:20:30.000000Z',
+            'com.apple.quicktime.creationdate': '2024-05-01T10:20:30-0400',
+            'com.apple.quicktime.location.ISO6709': '+46.8083-071.2000+050.000/',
+            'com.apple.quicktime.make': 'Acme', 'com.apple.quicktime.model': 'Phone 9'}))
+        self.assertEqual(meta, dict(date='2024-05-01 10:20:30', lat=46.8083, lon=-71.2, make='Acme', model='Phone 9',
+                                    serial=None, artist=None, width=1920, height=1080, duration=2.0))
+
+    def test_meta_falls_back_to_utc_and_lacks_the_rest(self):
+        meta = video.video_meta(pr_json(tags={'creation_time': '2020-01-02T03:04:05.000000Z'}))
+        self.assertEqual((meta['date'], meta['lat'], meta['lon'], meta['make'], meta['model']),
+                         ('2020-01-02 03:04:05', None, None, None, None))
+        meta = video.video_meta(pr_json(tags={'creation_time': '1970-01-01T00:00:00.000000Z'}))
+        self.assertIsNone(meta['date'])
+        meta = video.video_meta(pr_json(stream_tags={'CREATION_TIME': '2021-06-07T08:09:10Z'}, duration='N/A'))
+        self.assertEqual((meta['date'], meta['duration']), ('2021-06-07 08:09:10', None))
+
+    def test_location_tag_of_other_makers(self):
+        meta = video.video_meta(pr_json(tags={'location': '+10.5000-066.9000/'}))
+        self.assertEqual((meta['lat'], meta['lon']), (10.5, -66.9))
+
+    def test_a_turned_clip_reports_its_upright_size(self):
+        self.assertEqual(video.rotation(pr_json(rot=-90)['streams'][0]), 90)
+        meta = video.video_meta(pr_json(rot=-90))
+        self.assertEqual((meta['width'], meta['height']), (1080, 1920))
+        meta = video.video_meta(pr_json(rot=180))
+        self.assertEqual((meta['width'], meta['height']), (1920, 1080))
+        old = pr_json(stream_tags={'rotate': '270'})
+        self.assertEqual(video.rotation(old['streams'][0]), 270)
+
+    def test_copy_or_encode(self):
+        self.assertEqual(video.plan(pr_json('h264', 'aac')), 'encode')
+        self.assertEqual(video.plan(pr_json('hevc', None)), 'encode')
+        self.assertEqual(video.plan(pr_json('vp9', 'opus')), 'copy')
+        self.assertEqual(video.plan(pr_json('vp8', 'vorbis')), 'copy')
+        self.assertEqual(video.plan(pr_json('av1', None)), 'copy')
+        self.assertEqual(video.plan(pr_json('vp9', 'aac')), 'encode')   # the sound is what is wrong
+        self.assertEqual(video.plan(pr_json('vp9', 'opus', rot=-90)), 'encode')  # WebM cannot say "turned"
+
+    def test_the_command_line(self):
+        a = video.ffmpeg_args('in.mov', 'out.webm', pr_json(tags={'creation_time': '2020-01-02T03:04:05Z'}), 'encode')
+        self.assertEqual(a[a.index('-c:v') + 1], 'libvpx-vp9')
+        self.assertEqual(a[a.index('-pix_fmt') + 1], 'yuv420p')
+        self.assertIn('creation_time=2020-01-02T03:04:05Z', a)
+        self.assertEqual(a[a.index('-map_metadata') + 1], '-1')
+        self.assertIn('libopus', a)
+        silent = video.ffmpeg_args('in.mov', 'out.webm', pr_json(audio=None), 'encode')
+        self.assertIn('-an', silent)
+        self.assertNotIn('libopus', silent)
+        ten = video.ffmpeg_args('in.mov', 'out.webm', pr_json(pix='yuv420p10le'), 'encode')
+        self.assertEqual(ten[ten.index('-pix_fmt') + 1], 'yuv420p10le')
+        cp = video.ffmpeg_args('in.webm', 'out.webm', pr_json('vp9', 'opus'), 'copy')
+        self.assertEqual(cp[cp.index('-c') + 1], 'copy')
+        self.assertNotIn('libvpx-vp9', cp)
+        for args in (a, silent, ten, cp):
+            self.assertTrue(all(isinstance(x, str) for x in args))
+
+
+@unittest.skipUnless(HAVE_FFMPEG, 'ffmpeg is not installed')
+class VideoFiles(unittest.TestCase):
+    """Real ffmpeg on clips of two seconds it makes itself."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp(prefix='r2c-video-')
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.dir, ignore_errors=True)
+
+    def make(self, name, *extra, audio=True):
+        import subprocess
+        path = os.path.join(self.dir, name)
+        args = ['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=10:duration=2']
+        if audio:
+            args += ['-f', 'lavfi', '-i', 'sine=frequency=440:duration=2']
+        subprocess.run(args + list(extra) + [path], check=True, capture_output=True)
+        return path
+
+    def test_probe_refuses_what_is_not_a_video(self):
+        junk = os.path.join(self.dir, 'junk.mp4')
+        open(junk, 'wb').write(b'not a video at all' * 50)
+        with self.assertRaises(video.BadVideo):
+            video.probe(junk)
+        sound = self.make('only.mka', '-c:a', 'libopus', '-map', '1:a')  # sound and no picture
+        with self.assertRaises(video.BadVideo):
+            video.probe(sound)
+
+    def test_a_phone_style_clip_is_encoded(self):
+        src = self.make('clip.mov', '-c:v', 'libx264', '-c:a', 'aac', '-pix_fmt', 'yuv420p',
+                        '-metadata', 'creation_time=2024-05-01T14:20:30Z',
+                        '-metadata', 'com.apple.quicktime.location.ISO6709=+46.8083-071.2000+050.000/')
+        pr = video.probe(src)
+        meta = video.video_meta(pr)
+        self.assertEqual((meta['width'], meta['height'], meta['date']), (160, 120, '2024-05-01 14:20:30'))
+        self.assertAlmostEqual(meta['duration'], 2.0, delta=0.3)
+        out = os.path.join(self.dir, 'clip.webm')
+        seen = []
+        self.assertEqual(video.transcode(src, out, meta['duration'], seen.append, lambda: False, pr), 'encode')
+        o = video.probe(out)
+        self.assertEqual(video_names(o), ('vp9', 'opus'))
+        self.assertEqual(o['format']['format_name'], 'matroska,webm')
+        self.assertEqual(video.video_meta(o)['date'], '2024-05-01 14:20:30')  # the date survived -map_metadata -1
+        self.assertTrue(seen and max(seen) <= 1.0)
+
+    def test_vp9_and_opus_are_copied_not_encoded(self):
+        src = self.make('already.webm', '-c:v', 'libvpx-vp9', '-c:a', 'libopus', '-b:v', '200k')
+        out = os.path.join(self.dir, 'already-out.webm')
+        self.assertEqual(video.transcode(src, out, 2.0, lambda f: None, lambda: False), 'copy')
+        self.assertEqual(video_names(video.probe(out)), ('vp9', 'opus'))
+
+    def test_no_sound_means_no_audio_stream(self):
+        src = self.make('mute.mp4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', audio=False)
+        out = os.path.join(self.dir, 'mute.webm')
+        video.transcode(src, out, 2.0, lambda f: None, lambda: False)
+        self.assertEqual(video_names(video.probe(out)), ('vp9', None))
+
+    def test_a_turned_clip_comes_out_upright(self):
+        import subprocess
+        plain = self.make('upright.mp4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', audio=False)
+        src = os.path.join(self.dir, 'turned.mp4')  # -display_rotation is an input option: remux with it
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-display_rotation:v', '90', '-i', plain, '-c', 'copy', src],
+                       check=True, capture_output=True)
+        pr = video.probe(src)
+        meta = video.video_meta(pr)
+        self.assertEqual((meta['width'], meta['height']), (120, 160))
+        out = os.path.join(self.dir, 'turned.webm')
+        video.transcode(src, out, 2.0, lambda f: None, lambda: False, pr)
+        o = video.probe(out)
+        s = video.video_stream(o)
+        self.assertEqual((s['width'], s['height'], video.rotation(s)), (120, 160, 0))
+
+    def test_cancel_kills_ffmpeg_and_leaves_no_file_to_finish(self):
+        src = self.make('cancel.mov', '-c:v', 'libx264', '-pix_fmt', 'yuv420p')
+        out = os.path.join(self.dir, 'cancel.webm')
+        with self.assertRaises(video.Cancelled):
+            video.transcode(src, out, 2.0, lambda f: None, lambda: True)
+
+    def test_a_stuck_ffmpeg_is_killed(self):
+        src = self.make('slow.mov', '-c:v', 'libx264', '-pix_fmt', 'yuv420p')
+        out = os.path.join(self.dir, 'slow.webm')
+        pr = video.probe(src)
+        with mock.patch.object(time, 'time', side_effect=[0, 10 ** 9] + [10 ** 9] * 50):
+            with self.assertRaises(video.Stuck):
+                video.transcode(src, out, 1.0, lambda f: None, lambda: False, pr)
+
+    def test_stuck_and_too_big_say_so_in_plain_words(self):
+        code, info = converter.failure(video.Stuck('ffmpeg took longer than 60 seconds.'), 'develop')
+        self.assertEqual(code, 'converter-internal')
+        self.assertIn('too long', info)
+        code, info = converter.failure(video.TooBig('x'), 'develop')
+        self.assertEqual(code, 'converter-internal')
+        self.assertIn('4 GiB', info)
+        self.assertNotIn('TooBig', info)
+
+    def test_time_limit_without_a_duration_follows_the_size(self):
+        src = os.path.join(self.dir, 'big.bin')
+        with open(src, 'wb') as f:
+            f.truncate(1000 << 20)
+        self.assertEqual(video.time_limit(src, 10), 900)
+        self.assertEqual(video.time_limit(src, None), 2600)
+        self.assertEqual(video.time_limit(os.path.join(self.dir, 'none'), None), 600)
+
+    def test_the_preview_skips_a_cover_stream(self):
+        import subprocess
+        cover = os.path.join(self.dir, 'cover.jpg')
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=red:size=64x48', '-frames:v', '1', cover],
+                       check=True, capture_output=True)
+        clip = self.make('clip2.mp4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', audio=False)
+        src = os.path.join(self.dir, 'covered.mkv')
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', cover, '-i', clip, '-map', '0', '-map', '1', '-c', 'copy',
+                        src], check=True, capture_output=True)
+        pr = video.probe(src)  # muxers will not keep the flag on a first stream: set it as ffprobe would
+        pr['streams'][0]['disposition'] = {'attached_pic': 1}
+        self.assertEqual(video.video_stream(pr)['index'], 1)
+        out = os.path.join(self.dir, 'covered.jpg')
+        self.assertTrue(video.video_preview(src, out, 2.0, pr))
+        r = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', out],
+                           capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), '160,120')
+
+    def test_the_preview(self):
+        src = self.make('prev.mov', '-c:v', 'libx264', '-pix_fmt', 'yuv420p')
+        out = os.path.join(self.dir, 'prev.jpg')
+        self.assertTrue(video.video_preview(src, out, 2.0))
+        self.assertEqual(open(out, 'rb').read(3), b'\xff\xd8\xff')
+        short = self.make('short.mov', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-t', '0.5')
+        out2 = os.path.join(self.dir, 'prev2.jpg')
+        self.assertTrue(video.video_preview(short, out2, 0.5))  # shorter than a second: the first frame
+        self.assertFalse(video.video_preview(os.path.join(self.dir, 'junk.mp4'), os.path.join(self.dir, 'x.jpg')))
+
+
+def video_names(pr):
+    v, a = video.video_stream(pr), video.audio_stream(pr)
+    return v['codec_name'], a['codec_name'] if a else None
+
+
+@unittest.skipUnless(HAVE_FFMPEG, 'ffmpeg is not installed')
+class VideoWorker(unittest.TestCase):
+    """converter.convert_one with a real clip and a stash that is only a spy."""
+
+    def setUp(self):
+        fresh()
+        self.src = os.path.join(HOME, 'src.mov')
+        import subprocess
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=160x120:rate=10:duration=2',
+                        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', '-c:v', 'libx264', '-c:a', 'aac',
+                        '-pix_fmt', 'yuv420p', self.src], check=True, capture_output=True)
+
+    def queued(self, path=None):
+        data = open(path or self.src, 'rb').read()
+        job = convert.new_job(UID, 'clip.mov', len(data), 'webm', 'clip.webm')
+        convert.append_chunk(UID, job['id'], 0, io.BytesIO(data), len(data))
+        jdir = convert.job_dir(UID, job['id'])
+        return jdir, convert.read(jdir)
+
+    def run_job(self, path=None):
+        jdir, job = self.queued(path)
+        sent = []
+        fake = mock.Mock()
+
+        def stash(p, name, progress=None):
+            sent.append((name, os.path.getsize(p), video.video_stream(video.probe(p))['codec_name']))
+            progress(1, 1)
+            return 'FK.webm', os.path.getsize(p)
+        fake.stash.side_effect = stash
+        with mock.patch.object(r2c, 'Account'), mock.patch.object(r2c, 'Commons', return_value=fake):
+            converter.convert_one(jdir, job)
+        return jdir, sent
+
+    def test_a_video_goes_to_the_stash_as_webm(self):
+        jdir, sent = self.run_job()
+        job = convert.read(jdir)
+        self.assertEqual((job['state'], job['filekey'], job['code']), ('done', 'FK.webm', None))
+        self.assertEqual(sent[0][0], 'clip.webm')
+        self.assertEqual(sent[0][2], 'vp9')
+        self.assertEqual((job['meta']['width'], job['meta']['height']), (160, 120))
+        self.assertIsNone(job['meta']['serial'])
+        self.assertTrue(job['preview'])
+        self.assertEqual(sorted(os.listdir(jdir)), ['job.json', 'lock', 'preview.jpg'])  # the video and the WebM are gone
+
+    def test_an_unreadable_video_is_badvideo(self):
+        junk = os.path.join(HOME, 'junk.bin')
+        open(junk, 'wb').write(b'x' * 500)
+        jdir, sent = self.run_job(junk)
+        job = convert.read(jdir)
+        self.assertEqual((job['state'], job['code']), ('failed', 'converter-badvideo'))
+        self.assertEqual(sent, [])
+
+    def test_cancel_while_ffmpeg_runs(self):
+        jdir, job = self.queued()
+        real = video.transcode
+
+        def cancelling(src, out, duration, progress, cancelled, pr=None):
+            open(os.path.join(jdir, 'cancel'), 'w').close()
+            return real(src, out, duration, progress, cancelled, pr)
+        fake = mock.Mock()
+        with mock.patch.object(video, 'transcode', cancelling), mock.patch.object(r2c, 'Account'), \
+                mock.patch.object(r2c, 'Commons', return_value=fake):
+            converter.convert_one(jdir, job)
+        self.assertFalse(os.path.exists(jdir))
+        fake.stash.assert_not_called()
+
+    def test_a_stuck_or_oversized_ffmpeg_is_internal(self):
+        for exc in (video.Stuck('too long'), video.TooBig('over 4 GiB')):
+            jdir, job = self.queued()
+            with mock.patch.object(video, 'transcode', side_effect=exc), mock.patch.object(r2c, 'Account'), \
+                    mock.patch.object(r2c, 'Commons'):
+                converter.convert_one(jdir, job)
+            self.assertEqual(convert.read(jdir)['code'], 'converter-internal')
 
 
 if __name__ == '__main__':

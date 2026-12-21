@@ -17,7 +17,9 @@ import urllib.parse
 
 import requests
 
-HOME = os.path.expanduser('~')
+# The tool's home. On the build image of Toolforge ~ is the container's, not the tool's: the data
+# (users, tokens, jobs, oauth.cnf) lives in TOOL_DATA_DIR, which the old environment also set to the home.
+HOME = os.environ.get('TOOL_DATA_DIR') or os.path.expanduser('~')
 DATA = os.path.join(HOME, 'data', 'users')
 API = 'https://commons.wikimedia.org/w/api.php'
 META = 'https://meta.wikimedia.org/w/rest.php/oauth2/'
