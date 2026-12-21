@@ -1,5 +1,7 @@
 # raw2commons
 
+The source lives on [Wikimedia GitLab](https://gitlab.wikimedia.org/wilfredor/raw2commons) with a [GitHub mirror](https://github.com/wilfredor/raw2commons).
+
 The code of [raw2commons.toolforge.org](https://raw2commons.toolforge.org/), a tool on Toolforge with two jobs:
 
 - **Import from Internet Archive.** A photographer's camera raw files at Internet Archive are matched to the JPGs they uploaded to Wikimedia Commons themselves (camera serial number, time of the shot and its fraction of a second), and each raw file is developed without retouching and uploaded next to its JPG, under the photographer's own account.
@@ -22,7 +24,7 @@ The code of [raw2commons.toolforge.org](https://raw2commons.toolforge.org/), a t
 The code lives in the tool's home directory, the web service in `www/python/src`. `worker` runs with the tool's own venv (`~/venv`). `converter` runs on the image built from this repository, which adds ffmpeg to the Python packages:
 
 ```
-toolforge build start https://gitlab.wikimedia.org/wilfredor2/raw2commons
+toolforge build start https://gitlab.wikimedia.org/wilfredor/raw2commons
 toolforge jobs run converter --image tool-raw2commons/tool-raw2commons:latest --command converter --continuous --mount all --mem 3Gi --cpu 3
 ```
 
