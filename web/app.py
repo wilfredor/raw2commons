@@ -134,8 +134,9 @@ def callback():
     if denied:
         r2c.update_job(udir, retry=sorted(set(job.get('retry') or []) | set(denied)))
     if job.get('phase') == 'needs_login':
-        r2c.update_job(udir, phase='running' if r2c.load(os.path.join(udir, 'queue.json'), []) else None,
-                       error=None)
+        # 'finished' is where the looks for new starred photographs start from.
+        r2c.update_job(udir, phase='running' if r2c.load(os.path.join(udir, 'queue.json'), []) else
+                       'finished' if r2c.settings(udir).get('starred') else None, error=None, scanned_at=0)
     session.permanent = True
     session['uid'] = uid
     nxt = session.pop('next', None)
@@ -164,12 +165,14 @@ def api_me():
         counts[s['result']] = counts.get(s['result'], 0) + 1
         rows.append(dict(s, jpg=jpg))
     rows.sort(key=lambda r: -r.get('at', 0))
-    settled = sum(counts.get(k, 0) for k in r2c.SETTLED) + counts.get('failed', 0)
+    conf = r2c.settings(udir)
+    queue = [r for r in queue if r2c.allowed(r, conf)]
+    pending = sum(1 for r in queue if state.get(r['title'], {}).get('result') not in r2c.SETTLED + ('failed',))
     recent = [r['secs'] for r in rows[:20] if r.get('result') == 'uploaded' and r.get('secs')]
     per = (sum(recent) / len(recent) + 20) if recent else None
     return jsonify(signed_in=True, user=acc.data.get('username'), job=job, total=len(queue),
-                   counts=counts, pending=len(queue) - settled,
-                   eta=int(per * (len(queue) - settled)) if per else None,
+                   counts=counts, pending=pending, settings=conf, licenses=r2c.LICENSES,
+                   eta=int(per * pending) if per else None,
                    rows=rows[:500], preview=[r for r in queue if state.get(r['title'], {}).get('result') not in r2c.SETTLED][:60]
                    if job.get('phase') == 'scanned' else [])
 
@@ -183,7 +186,40 @@ def api_scan():
     job = r2c.load(os.path.join(udir, 'job.json'), {})
     if job.get('phase') in ('scan', 'scanning', 'running'):
         return jsonify(error='Pause it first.'), 409
-    r2c.update_job(udir, phase='scan', ia_user=ia.lstrip('@').lower(), scan={}, paused=False, error=None)
+    r2c.update_job(udir, phase='scan', ia_user=ia.lstrip('@').lower(), scan={}, paused=False, error=None,
+                   auto=False, only=None)
+    return jsonify(ok=True)
+
+
+@app.route('/api/settings', methods=['POST'])
+def api_settings():
+    """Whether the photographs with five stars in the camera go up by themselves."""
+    udir = action()
+    body = request.json if isinstance(request.json, dict) else {}
+    old = r2c.settings(udir)
+    if not body.get('starred'):
+        r2c.save(os.path.join(udir, 'settings.json'), dict(old, starred=False))
+        return jsonify(ok=True)
+    category = re.sub(r'^\s*category\s*:', '', str(body.get('category') or ''), flags=re.I)
+    category = ' '.join(category.replace('_', ' ').split())
+    if not category or len(category.encode()) > 240 or re.search(r'[\x00-\x1f#<>\[\]|{}]', category):
+        return jsonify(error='Give the name of one Commons category.'), 400
+    ia = r2c.load(os.path.join(udir, 'job.json'), {}).get('ia_user')
+    if not ia:
+        return jsonify(error='Find your raw files at Internet Archive first.'), 400
+    if body.get('license') not in r2c.LICENSES:
+        return jsonify(error='Choose a licence.'), 400
+    try:
+        if not r2c.Commons().exists('Category:' + category):
+            return jsonify(error='Commons has no page Category:%s. Create it first.' % category), 400
+    except Exception:
+        return jsonify(error='Commons did not answer. Try again in a moment.'), 503
+    # Only what is uploaded to Internet Archive from now on: never what was there before.
+    since = old.get('since') if old.get('starred') else int(time.time())
+    r2c.save(os.path.join(udir, 'settings.json'),
+             dict(starred=True, since=since, ia_user=ia, category=category, license=body['license']))
+    if not r2c.load(os.path.join(udir, 'job.json'), {}).get('phase'):
+        r2c.update_job(udir, phase='finished')  # where the looks start from
     return jsonify(ok=True)
 
 
@@ -192,14 +228,16 @@ def api_start():
     udir = action()
     if not r2c.load(os.path.join(udir, 'queue.json'), []):
         return jsonify(error='Nothing to upload yet.'), 400
-    r2c.update_job(udir, phase='running', paused=False, started=int(time.time()))
+    r2c.update_job(udir, phase='running', paused=False, started=int(time.time()), only=None, auto=False)
     return jsonify(ok=True)
 
 
 @app.route('/api/pause', methods=['POST'])
 def api_pause():
     udir = action()
-    r2c.update_job(udir, paused=bool((request.json or {}).get('pause')))
+    pause = bool((request.json or {}).get('pause'))
+    # scanned_at=0: the starred photographs are looked at again before any of them goes up.
+    r2c.update_job(udir, paused=pause, **({} if pause else {'scanned_at': 0}))
     return jsonify(ok=True)
 
 
@@ -208,7 +246,10 @@ def api_retry():
     udir = action()
     state = r2c.load(os.path.join(udir, 'state.json'), {})
     failed = [k for k, v in state.items() if v.get('result') == 'failed']
-    r2c.update_job(udir, retry=failed, phase='running', paused=False)
+    # During an upload of starred photographs, only what failed: not the JPGs still waiting for the button.
+    job = r2c.load(os.path.join(udir, 'job.json'), {})
+    only = 'new' if job.get('only') == 'new' and job.get('phase') in ('scan', 'scanning', 'running', 'needs_login') else None
+    r2c.update_job(udir, retry=failed, phase='running', paused=False, only=only, auto=False)
     return jsonify(ok=True, retry=len(failed))
 
 

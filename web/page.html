@@ -15,7 +15,9 @@ h2{font-size:17px;margin:28px 0 10px}
 button{font:inherit;padding:8px 18px;border-radius:6px;border:1px solid var(--blue);background:var(--blue);color:#fff;cursor:pointer}
 button.quiet{background:#fff;color:var(--blue)}
 button:disabled{opacity:.5;cursor:default}
-input{font:inherit;padding:8px 10px;border:1px solid #a2a9b1;border-radius:6px;width:240px}
+input,select{font:inherit;padding:8px 10px;border:1px solid #a2a9b1;border-radius:6px;width:240px;background:#fff}
+input.wide{width:100%;max-width:640px;box-sizing:border-box}
+label{display:block;font-size:14px;margin:12px 0 4px}
 .stats{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-end}
 .n{font-size:24px;font-weight:600;line-height:1.1}.l{font-size:12px;color:#54595d;text-transform:uppercase;letter-spacing:.04em}
 .bar{height:6px;background:#eaecf0;border-radius:3px;margin:16px 0 8px;overflow:hidden}.bar div{height:6px;background:var(--blue);width:0;transition:width .5s}
@@ -38,7 +40,7 @@ function wiki(t){return 'https://commons.wikimedia.org/wiki/'+encodeURI(t.replac
 function thumb(t){return 'https://commons.wikimedia.org/w/index.php?title=Special:FilePath/'+encodeURIComponent(t.replace(/^File:/,''))+'&width=200'}
 function dur(s){if(s==null)return '–';var h=Math.floor(s/3600),m=Math.round(s%3600/60);return h?h+' h '+m+' min':m+' min'}
 function when(s){return s?new Date(s*1000).toLocaleString():''}
-function post(path,body){busy=true;return fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'raw2commons'},body:JSON.stringify(body||{})})
+function post(path,body){busy=true;editing=false;return fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'raw2commons'},body:JSON.stringify(body||{})})
   .then(function(r){return r.json()}).then(function(d){busy=false;if(d.error)alertBox(d.error);load();return d})}
 function alertBox(t){var e=document.getElementById('err');if(e)e.textContent=t}
 
@@ -54,7 +56,7 @@ function askIA(job){
   return '<div class="card"><h2 style="margin-top:0">Your Internet Archive account</h2>'+
   '<p>The user name of the Internet Archive account that holds your raw files (as in archive.org/details/<b>@name</b>).</p>'+
   '<div class="row" style="margin-top:12px"><input id="ia" placeholder="@name" value="'+esc(job.ia_user?'@'+job.ia_user:'')+'">'+
-  '<button onclick="scan()">Find my raw files</button></div><div class="err" id="err">'+esc(job.error||'')+'</div></div>'}
+  '<button onclick="scan()">Find my raw files</button></div><div class="err" id="err">'+esc(job.error||'')+(job.phase=='needs_login'?' <a href="login">Sign in again</a>':'')+'</div></div>'}
 
 function scanning(job){
   var s=job.scan||{}, t='Starting…';
@@ -65,15 +67,31 @@ function scanning(job){
   return '<div class="card"><h2 style="margin-top:0">Looking for your raw files at @'+esc(job.ia_user)+'</h2><p>'+t+'</p>'+
   '<div class="bar"><div style="width:'+pct+'%"></div></div><p class="dim">You can close this page: the scan goes on.</p></div>'}
 
+function starred(d){
+  var s=d.settings||{}, lic=d.licenses||{}, out=((d.job.found||{}).out)||[];
+  var h='<div class="card"><h2 style="margin-top:0">Photographs starred in the camera</h2>';
+  if(editing){
+    return h+'<p>Give five stars in the camera to the photographs you want on Commons, before you upload their raw files to Internet Archive. Each one is published by itself, as a JPG and a TIFF developed with the camera white balance and nothing else. Photographs without five stars are never published this way. Taking the stars away later in the camera does not stop a raw file that is already at Internet Archive.</p>'+
+    '<p class="dim">It only looks at raw files uploaded to Internet Archive after you turn this on, from a camera you already have photographs of on Commons.</p>'+
+    '<label for="cat">Commons category where they wait for a name, a description and categories</label><input id="cat" class="wide" placeholder="Category:…" value="'+esc(s.category||'')+'">'+
+    '<label for="lic">Licence</label><select id="lic">'+Object.keys(lic).map(function(k){return '<option value="'+esc(k)+'"'+(k==s.license?' selected':'')+'>'+esc(lic[k])+'</option>'}).join('')+'</select>'+
+    '<div class="row" style="margin-top:16px"><button onclick="saveStarred(true)">'+(s.starred?'Save':'Publish them automatically')+'</button><button class="quiet" onclick="edit(false)">Cancel</button></div><div class="err" id="serr"></div></div>'}
+  if(!s.starred) h+='<p>Photographs with five stars can go to Commons by themselves, without a JPG of yours there first.</p><div class="row" style="margin-top:12px"><button class="quiet" onclick="edit(true)">Set it up</button></div>';
+  else h+='<p><span class="ok">On.</span> Those with five stars go to <a href="'+wiki('Category:'+s.category)+'">'+esc(s.category)+'</a> under '+esc(lic[s.license]||s.license)+'.</p>'+
+    '<p class="dim">Internet Archive is looked at every three hours'+(d.job.scanned_at?', last on '+when(d.job.scanned_at):'')+'.</p>'+
+    '<div class="row" style="margin-top:12px"><button class="quiet" onclick="edit(true)">Change</button><button class="quiet" onclick="saveStarred(false)">Turn off</button></div>';
+  if(s.starred&&out.length) h+='<p style="margin-top:14px">Five stars, but not published:</p>'+out.map(function(o){return '<p class="dim">'+esc(o.raw)+' at '+esc(o.item)+': '+esc(o.why)+'</p>'}).join('');
+  return h+'<div class="err" id="serr"></div></div>'}
+
 function scanned(d){
-  var s=d.job.scan||{};
+  var s=d.job.found||d.job.scan||{};
   var h='<div class="card"><h2 style="margin-top:0">'+s.matches+' of your photos have their raw file at @'+esc(d.job.ia_user)+'</h2>'+
   (d.total-d.pending?'<p>'+(d.total-d.pending)+' of them are already done and will not be uploaded again: <b>'+d.pending+' new</b>.</p>':'')+
   '<p class="dim">'+s.raws+' raw files in '+s.items+' items, '+s.files+' files of yours on Commons. Panoramas, stacks and photos whose time does not match exactly are left out.</p>'+
-  '<div class="row" style="margin-top:14px"><button onclick="post(\'api/start\')"'+(d.pending?'':' disabled')+'>'+(d.pending==s.matches?'Upload all '+s.matches:'Upload the '+d.pending+' new')+'</button>'+
+  '<div class="row" style="margin-top:14px"><button onclick="post(\'api/start\')"'+(d.pending?'':' disabled')+'>'+(d.pending==s.matches&&d.total==s.matches?'Upload all '+s.matches:'Upload the '+d.pending+' new')+'</button>'+
   '<button class="quiet" onclick="rescan()">Scan again</button></div><div class="err" id="err"></div></div>';
   if(d.preview.length) h+='<h2>The first ones</h2><div class="card"><table>'+d.preview.map(function(r){
-    return '<tr><td><a href="'+wiki(r.title)+'"><img loading="lazy" src="'+thumb(r.title)+'"></a></td><td><a href="'+wiki(r.title)+'">'+esc(r.title.replace(/^File:/,''))+
+    return '<tr><td>'+(r.new?'':'<a href="'+wiki(r.title)+'"><img loading="lazy" src="'+thumb(r.title)+'"></a>')+'</td><td><a href="'+wiki(r.title)+'">'+esc(r.title.replace(/^File:/,''))+
     '</a><br><span class="dim">'+esc(r.raw)+' at '+esc(r.item)+', '+r.mb+' MB</span></td></tr>'}).join('')+'</table></div>';
   return h}
 
@@ -111,12 +129,21 @@ function render(){
   else if(p=='scanned') a.innerHTML=scanned(d);
   else if(p=='running'||p=='finished'||(p=='needs_login'&&d.total)) a.innerHTML=running(d);
   else a.innerHTML=askIA(d.job);
+  if(p!='scan'&&p!='scanning') a.firstElementChild.insertAdjacentHTML('afterend',starred(d));
 }
+var editing=false;
+function edit(on){editing=on;render();if(on)document.getElementById('cat').focus()}
+function saveStarred(on){
+  var b=on?{starred:true,category:document.getElementById('cat').value,license:document.getElementById('lic').value}:{starred:false};
+  fetch('api/settings',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'raw2commons'},body:JSON.stringify(b)})
+  .then(function(r){return r.json()}).then(function(d){
+    if(d.error){document.getElementById('serr').textContent=d.error;return}
+    editing=false;load()}).catch(function(){document.getElementById('serr').textContent='That did not work. Try again.'})}
 function scan(){post('api/scan',{ia:document.getElementById('ia').value}).then(function(d){if(!d.error)again=false})}
 var again=false;
-function rescan(){again=true;render()}
+function rescan(){again=true;editing=false;render()}
 function load(){fetch('api/me').then(function(r){return r.json()}).then(function(d){
   var typing=document.activeElement&&document.activeElement.id=='ia';
-  D=d; if(!typing&&!busy) render()})}
+  D=d; if(!typing&&!busy&&!editing) render()})}
 load(); setInterval(load,10000);
 </script></body></html>

@@ -34,6 +34,8 @@ FORMATS = {'tiff16': ('.tif', 16), 'tiff8': ('.tif', 8), 'png16': ('.png', 16), 
 SUFFIX = ' (original raw).tif'
 TRACKING = 'Unedited originals uploaded with raw2commons'
 SETTLED = ('uploaded', 'exists', 'gone', 'skipped')
+STARS = 5              # the rating given in the camera to a photograph that is to go to Commons
+LICENSES = {'cc-zero': 'CC0', 'cc-by-4.0': 'CC BY 4.0', 'cc-by-sa-4.0': 'CC BY-SA 4.0'}
 
 # What a promoted or queued JPG carries that the unedited original has not earned.
 DROP_TEMPLATES = re.compile(
@@ -370,7 +372,8 @@ def ia_items(screenname):
 
 def ia_raws(item):
     files = ia_get('https://archive.org/metadata/%s/files' % item).json().get('result', [])
-    return [{'item': item, 'name': f['name'], 'md5': f.get('md5'), 'size': int(f.get('size') or 0)}
+    return [{'item': item, 'name': f['name'], 'md5': f.get('md5'), 'size': int(f.get('size') or 0),
+             'mtime': int(float(f.get('mtime') or 0))}  # when it was uploaded, not when it was taken
             for f in files if f.get('source') == 'original'
             and f['name'].rsplit('.', 1)[-1].lower() in RAW_TYPES]
 
@@ -379,10 +382,21 @@ def ia_url(item, name):
     return 'https://archive.org/download/%s/%s' % (item, urllib.parse.quote(name))
 
 
+def raw_stars(data):
+    """The rating given in the camera, from the XMP at the start of a raw file: 0 to 5, or -1 for a
+    rejected photograph. 0 when there is none."""
+    m = re.search(rb'<xmp:Rating>\s*(-?\d)\s*</xmp:Rating>|\bxmp:Rating\s*=\s*["\'](-?\d)["\']', data)
+    return int(m.group(1) or m.group(2)) if m else 0
+
+
 def raw_exif(item, name):
-    """Serial number, time of the shot and its fraction, from the first bytes of a raw file."""
+    """Serial number, time of the shot and its fraction, and rating, from the first bytes of a raw file."""
+    return read_head(ia_get(ia_url(item, name), headers={'Range': 'bytes=0-%d' % (HEAD - 1)}).content[:HEAD])
+
+
+def read_head(data):
+    """The same, from those bytes."""
     import exifread
-    data = ia_get(ia_url(item, name), headers={'Range': 'bytes=0-%d' % (HEAD - 1)}).content[:HEAD]
     tags = exifread.process_file(io.BytesIO(data), details=False)
     serial = str(tags.get('EXIF BodySerialNumber') or '').strip()
     if not serial:
@@ -390,7 +404,18 @@ def raw_exif(item, name):
         serial = str(tags.get('EXIF BodySerialNumber') or tags.get('MakerNote SerialNumber') or '').strip()
     dto = str(tags.get('EXIF DateTimeOriginal') or tags.get('Image DateTimeOriginal') or '').strip()
     return {'serial': serial, 'dto': dto, 'sub': str(tags.get('EXIF SubSecTimeOriginal') or '').strip(),
-            'model': str(tags.get('Image Model') or '').strip()}
+            'model': str(tags.get('Image Model') or '').strip(), 'stars': raw_stars(data)}
+
+
+def shot(r):
+    """What tells one shot from every other: two copies of its raw, also with another rating, share this."""
+    return '%s|%s|%s' % (r.get('serial'), r.get('dto'),
+                         r['sub'] if frac(r.get('sub')) is not None else stem(r.get('name')))
+
+
+def stem(name):
+    """'day/DSC_0001-2.NEF' -> 'DSC_0001': the -2 is given to a second file of the same name."""
+    return re.sub(r'-\d+$', '', os.path.splitext(os.path.basename(name or ''))[0])
 
 
 def frac(sub):
@@ -421,8 +446,120 @@ def match(raws, uploads):
         if u['title'] in seen:
             continue
         seen.add(u['title'])
-        out.append({'title': u['title'], 'item': r['item'], 'raw': r['name'], 'mb': r['size'] >> 20})
+        out.append({'title': u['title'], 'item': r['item'], 'raw': r['name'], 'mb': r['size'] >> 20,
+                    'shot': shot(r)})
     return out
+
+
+# ---------------------------------------------------------------- photographs starred in the camera
+
+def settings(udir):
+    """{'starred': bool, 'since': when it was turned on, 'ia_user', 'category', 'license'}. Off unless asked
+    for, and only for the Internet Archive account it was turned on for."""
+    conf = load(os.path.join(udir, 'settings.json'), {})
+    if conf.get('starred') and conf.get('ia_user') != load(os.path.join(udir, 'job.json'), {}).get('ia_user'):
+        conf['starred'] = False
+    return conf
+
+
+def allowed(row, conf):
+    """False for a starred photograph queued before the user turned this off, or off and on again."""
+    return not row.get('new') or bool(conf.get('starred') and row.get('mtime', 0) >= conf.get('since', 0))
+
+
+def candidates(raws, made, since):
+    """The starred raws still to publish: those whose newest copy has five stars and reached Internet
+    Archive after the user turned this on. What was there before stays as it is, whatever its rating."""
+    newest, unknown = {}, set()
+    for r in raws:
+        if 'stars' in r:
+            old = newest.get(shot(r))
+            # At the same time, the lower rating wins: leaving one out is harmless.
+            if not old or (r['mtime'], -r['stars']) > (old['mtime'], -old['stars']):
+                newest[shot(r)] = r
+        elif r['mtime'] >= since:
+            unknown.add(stem(r['name']))  # not read yet: it may be the same shot without its stars
+    return [r for s, r in newest.items() if r['stars'] == STARS and r['mtime'] >= since
+            and stem(r['name']) not in unknown and not {'tif', 'gone', 'matched', 'skipped'} & set(made.get(s, {}))]
+
+
+def own_cameras(c, serials, uploads, user):
+    """Those of the serial numbers that are of the user's cameras: a photograph from it is on Commons as
+    their own work. What they copied there from someone else does not count."""
+    out = set()
+    for s in serials:
+        for u in [u for u in uploads if u.get('serial') == s][:10]:
+            page = c.page(u['title'])
+            if page and page[4] == user and own_work(page[1]):
+                out.add(s)
+                break
+    return out
+
+
+def starred(raws, uploads, made, since, user, cameras):
+    """(rows to upload, those left out and why, shots whose JPG is on Commons) for the starred raws.
+
+    The name of an Internet Archive account is only typed in, so the camera must be one of the user's:
+    this is what keeps someone else's raws out.
+    """
+    titles = {u['title'] for u in uploads}
+    there = {}
+    for u in uploads:
+        there.setdefault((u.get('serial') or '', u.get('dto')), []).append(frac(u.get('sub')))
+    rows, out, matched = [], [], []
+    for r in sorted(candidates(raws, made, since), key=lambda r: (r.get('dto') or '', r['name'], r['item'])):
+        f, m = frac(r.get('sub')), made.get(shot(r), {})
+        # Begun, and its TIFF is missing. 'pending' alone says that the upload was tried, not that it worked.
+        title = m.get('jpg') or (m['pending'] if m.get('pending') in titles else None)
+        why = None
+        if title:
+            pass
+        elif not r.get('serial') or not r.get('dto'):
+            why = 'its EXIF has no camera serial number or no time'
+        elif r['serial'] not in cameras:
+            why = 'no photograph of your own on Commons comes from this camera (serial number %s)' % r['serial']
+        else:
+            same = there.get((r['serial'], r['dto']), [])
+            if f is not None and any(o is not None and abs(o - f) <= 0.011 for o in same):
+                matched.append(shot(r))  # it waits for the button, like any other JPG
+                continue
+            if same and (f is None or None in same):
+                why = 'a photograph of the same second is on Commons and it cannot be told whether it is this one'
+            elif any(f is None or o is None or abs(o - f) <= 0.011 for o in there.get(('', r['dto']), [])):
+                why = 'a photograph taken at the same time is on Commons, without the serial number of its camera'
+        if why:
+            out.append({'item': r['item'], 'raw': r['name'], 'why': why})
+            continue
+        rows.append({'title': title or starred_title(user, r), 'item': r['item'], 'raw': r['name'],
+                     'mb': r['size'] >> 20, 'shot': shot(r), 'mtime': r['mtime'], 'new': True})
+    return rows, out, matched
+
+
+def starred_title(user, r):
+    """A name that is accepted and unique; the photographer gives it a real one later. The time has no
+    colons, which a file name may not have."""
+    day, _, clock = r['dto'].partition(' ')
+    stem = re.sub(r'[\x00-\x1f#<>\[\]|{}:/\\_~%&+?]+', ' ', os.path.splitext(os.path.basename(r['name']))[0])
+    return 'File:Photograph by %s, %s %s (%s).jpg' % (
+        user, day.replace(':', '-'), clock.replace(':', '-'), ' '.join(stem.split()))
+
+
+def starred_page(user, row, date, camera, category, license, tif=False):
+    """The page of the JPG, or of its TIFF, of a starred raw. It says what is still to be written."""
+    other = row['title'] if tif else target(row['title'])
+    source = ('{{own}}. Developed with LibRaw (camera white balance, no other adjustment) from the unprocessed '
+              "raw file as %s recorded it: '''[%s %s]''' at the Internet Archive "
+              '([https://archive.org/details/%s item %s]).') % (
+        ('the ' + camera) if camera else 'the camera', ia_url(row['item'], row['raw']), row['raw'],
+        row['item'], row['item'])
+    text = ('=={{int:filedesc}}==\n{{Information\n'
+            '|description={{en|1=Photograph taken%s. Uploaded automatically: its name, description and '
+            'categories are still to be written.}}\n|date=%s\n|source=%s\n|author=[[User:%s|%s]]\n|permission=\n'
+            '|other versions=<gallery>\n%s|%s\n</gallery>\n}}\n\n'
+            '=={{int:license-header}}==\n{{self|%s}}\n\n[[Category:%s]]\n') % (
+        (' with a ' + camera) if camera else '', date or '', source, user, user, other,
+        'The same photograph as a JPG' if tif else 'The same photograph as a 16-bit TIFF', license, category)
+    return text + ('[[Category:%s]]\n' % TRACKING if tif else '')
 
 
 # ---------------------------------------------------------------- the file itself

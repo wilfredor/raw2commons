@@ -2,9 +2,10 @@
 
 The source lives on [Wikimedia GitLab](https://gitlab.wikimedia.org/wilfredor/raw2commons) with a [GitHub mirror](https://github.com/wilfredor/raw2commons).
 
-The code of [raw2commons.toolforge.org](https://raw2commons.toolforge.org/), a tool on Toolforge with two jobs:
+The code of [raw2commons.toolforge.org](https://raw2commons.toolforge.org/), a tool on Toolforge with three jobs:
 
 - **Import from Internet Archive.** A photographer's camera raw files at Internet Archive are matched to the JPGs they uploaded to Wikimedia Commons themselves (camera serial number, time of the shot and its fraction of a second), and each raw file is developed without retouching and uploaded next to its JPG, under the photographer's own account.
+- **Photographs starred in the camera** (off until the user turns it on). A raw file with five stars, uploaded to Internet Archive after that, goes to Commons by itself as a JPG and a TIFF, without a JPG of the user there first. Both wait in a category the user chooses for a real name, description and categories. The rating is the `xmp:Rating` the camera writes into the raw file; a raw file from a camera the user has no photographs of on Commons is left out.
 - **Converter for the batch uploader.** [Batch upload](https://commons.wikimedia.org/wiki/User:Wilfredor/commons-batch-uploader) sends it the files Commons does not take, it converts them and puts the result in the user's own upload stash, and the batch uploader publishes it with the description written there.
 
 ## Files
@@ -17,7 +18,7 @@ The code of [raw2commons.toolforge.org](https://raw2commons.toolforge.org/), a t
 | `worker.py` | Continuous job of the Internet Archive import |
 | `web/app.py`, `web/page.html` | The web service: sign-in, the import page, `/connect` and `/api/convert` |
 | `links.py`, `redo16.py` | One-off passes of the import, kept for the record |
-| `test_convert.py` | Tests, run with `python test_convert.py` |
+| `test_convert.py`, `test_starred.py` | Tests, run with `python test_convert.py` and `python test_starred.py` |
 
 ## On Toolforge
 
