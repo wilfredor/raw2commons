@@ -450,6 +450,13 @@ class Flow(unittest.TestCase):
         self.look()
         self.assertEqual(len(FakeCommons.listed), 2)
 
+    def test_without_starred_photographs_commons_is_never_listed(self):
+        self.raws[0]['stars'] = 0
+        self.look()
+        r2c.update_job(self.udir, listed_at=0)
+        self.look()
+        self.assertEqual(FakeCommons.listed, [])
+
     def test_a_scan_by_hand_ends_on_its_summary(self):
         self.put('settings.json', {})
         self.look(auto=False)

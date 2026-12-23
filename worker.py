@@ -82,7 +82,8 @@ def scan(udir):
         made = r2c.load(os.path.join(udir, 'starred.json'), {}, strict=True)
         wanted = r2c.candidates(raws, made, since)
         shots = {r2c.shot(r) for r in wanted}
-        if auto and shots <= set(job.get('held') or []) and time.time() - job.get('listed_at', 0) < LIST_EVERY:
+        if auto and (not shots or shots <= set(job.get('held') or [])
+                     and time.time() - job.get('listed_at', 0) < LIST_EVERY):
             # Nothing new to publish: the user's uploads need not be listed. The queue only loses the
             # photographs that have no five stars any more.
             path = os.path.join(udir, 'queue.json')
