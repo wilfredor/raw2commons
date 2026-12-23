@@ -8,7 +8,9 @@ import sys
 import tempfile
 import time
 import unittest
+from html import unescape
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = tempfile.mkdtemp(prefix='r2c-test-')
@@ -181,8 +183,78 @@ class UsersDirStaysUsers(Api):
             self.assertTrue(os.path.isdir(os.path.join(r2c.DATA, name)), name)
 
 
+class OAuthApproval(unittest.TestCase):
+    def setUp(self):
+        self.c = webapp.app.test_client()
+        self.config = {'client_id': 'a' * 32, 'client_secret': 'private-value'}
+        self.enterContext(mock.patch.object(r2c, 'oauth_config', return_value=self.config))
+        self.get = self.enterContext(mock.patch('requests.get'))
+        self.clock = self.enterContext(mock.patch.object(webapp, 'time', wraps=time)).monotonic
+        self.clock.return_value = 125
+        webapp.oauth_pending.cache_clear()
+        self.addCleanup(webapp.oauth_pending.cache_clear)
+
+    def log(self, *events):
+        self.get.return_value.json.return_value = {'query': {'logevents': [
+            {'type': 'mwoauthconsumer', 'action': action, 'params': {'4:consumer': client}}
+            for client, action in events
+        ]}}
+
+    def test_pending_login_and_converter_preserve_wikimedia_authorization(self):
+        key = self.config['client_id']
+        self.log(('other', 'approve'), (key, 'update'), (key, 'propose'))
+        self.get.return_value.json.return_value['query']['logevents'].insert(0, {'action': 'hidden'})
+        for url in ('/connect', '/login?next=https://evil.example/'):
+            r = self.c.get(url, follow_redirects=True)
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.headers['Cache-Control'], 'no-store')
+            self.assertEqual(r.headers['X-Frame-Options'], 'DENY')
+            body = r.get_data(as_text=True)
+            self.assertIn('pending approval', body)
+            self.assertIn('WebM', body)
+            self.assertIn('commons-batch-uploader#Videos', body)
+            self.assertIn('OAuthListConsumers/view/' + key, body)
+            self.assertNotIn('private-value', body)
+            self.assertNotIn('evil.example', body)
+            self.assertEqual('close this window' in body, url == '/connect')
+            start = r2c.META + 'authorize?'
+            query = unescape(body.split('href="' + start, 1)[1].split('"', 1)[0])
+            with self.c.session_transaction() as s:
+                self.assertEqual(s.get('next'), '/connect' if url == '/connect' else None)
+                self.assertTrue(s['state'])
+                self.assertEqual(parse_qs(query), {'response_type': ['code'], 'client_id': [key],
+                                                  'state': [s['state']]})
+        self.get.assert_called_once()
+        self.assertEqual(self.get.call_args.kwargs['timeout'], 2)
+        self.assertNotIn('private-value', str(self.get.call_args))
+
+    def test_newer_approval_and_changed_client(self):
+        key = self.config['client_id']
+        self.log((key, 'propose'))
+        self.assertEqual(self.c.get('/login').status_code, 200)
+        self.log((key, 'approve'), (key, 'propose'))
+        self.clock.return_value += 120
+        self.assertTrue(self.c.get('/login').location.startswith(r2c.META + 'authorize?'))
+        self.config['client_id'] = 'b' * 32
+        self.log((self.config['client_id'], 'propose'))
+        self.assertEqual(self.c.get('/login').status_code, 200)
+
+    def test_missing_client_unavailable_or_malformed_log_still_redirects(self):
+        self.log(('other', 'propose'))
+        self.assertTrue(self.c.get('/login').location.startswith(r2c.META + 'authorize?'))
+        self.clock.return_value += 120
+        self.get.side_effect = webapp.requests.Timeout()
+        self.assertTrue(self.c.get('/login').location.startswith(r2c.META + 'authorize?'))
+        self.get.side_effect = None
+        for failure in (ValueError(), {'error': 'unknown'}, {'query': {'logevents': None}}):
+            self.clock.return_value += 120
+            self.get.return_value.json.side_effect = [failure]
+            self.assertTrue(self.c.get('/login').location.startswith(r2c.META + 'authorize?'))
+
+
 class Connect(Api):
-    def test_connect_redirects_to_login_and_back(self):
+    @mock.patch.object(webapp, 'oauth_pending', return_value=False)
+    def test_connect_redirects_to_login_and_back(self, pending):
         r = self.c.get('/connect')
         self.assertEqual(r.status_code, 302)
         self.assertEqual(r.headers['Location'], '/login?next=/connect')
@@ -191,6 +263,7 @@ class Connect(Api):
         # login remembers it, but only for a page of this tool
         with mock.patch.object(r2c, 'oauth_config', return_value={'client_id': 'x', 'client_secret': 'y'}):
             self.c.get('/login?next=/connect')
+            pending.assert_called_once()
             with self.c.session_transaction() as s:
                 self.assertEqual(s['next'], '/connect')
             self.c.get('/login?next=https://evil.example/')

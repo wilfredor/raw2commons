@@ -5,9 +5,10 @@ import re
 import secrets
 import sys
 import time
+from functools import lru_cache
 
 import requests
-from flask import Flask, Response, abort, jsonify, redirect, request, session
+from flask import Flask, Response, abort, jsonify, redirect, render_template_string, request, session
 from markupsafe import escape
 
 sys.path.insert(0, os.path.expanduser('~'))
@@ -47,6 +48,45 @@ def action():
     return udir
 
 
+@lru_cache(maxsize=1)
+def oauth_pending(client_id, cache_window):
+    """Meta's public log is newest first. Only warn on a confirmed proposal.
+    The caller changes cache_window every two minutes, including after a timeout."""
+    try:
+        response = requests.get('https://meta.wikimedia.org/w/api.php', params={
+            'action': 'query', 'list': 'logevents', 'letype': 'mwoauthconsumer', 'letitle': 'User:Wilfredor',
+            'leprop': 'type|details', 'lelimit': 50, 'format': 'json', 'formatversion': 2,
+        }, headers={'User-Agent': r2c.AGENT}, timeout=2)
+        response.raise_for_status()
+        for event in response.json()['query']['logevents']:
+            params = event.get('params') if isinstance(event, dict) else None
+            if not isinstance(params, dict) or params.get('4:consumer') != client_id:
+                continue
+            if event['action'] != 'update':
+                return event['action'] == 'propose'
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        pass  # The log is advisory. Let Wikimedia handle sign-in if it is unavailable.
+    return False
+
+
+PENDING = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Wikimedia sign-in pending</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:34em;margin:40px auto;padding:0 16px;color:#202122}
+a{color:#36c}</style></head><body>
+<h1>Wikimedia sign-in is pending approval</h1>
+<p>Only Wilfredor, the developer of raw2commons, can sign in until Wikimedia approves
+<a href="https://meta.wikimedia.org/wiki/Special:OAuthListConsumers/view/{{ client_id }}">the OAuth application</a>.
+You can try again after approval.</p>
+<p>To upload a video now,
+<a href="https://commons.wikimedia.org/wiki/User:Wilfredor/commons-batch-uploader#Videos">convert it to WebM on your device</a>
+and add the WebM directly to the Commons batch uploader. For raw photos, develop them first and add the
+resulting TIFF, PNG or JPEG files. These formats work without the converter.</p>
+<p>{% if connecting %}You can close this window.{% else %}<a href="/">Back to raw2commons</a>{% endif %}</p>
+<p><small><a href="{{ authorize }}">Continue to Wikimedia (developer only)</a></small></p>
+</body></html>"""
+
+
 @app.route('/login')
 def login():
     # Where to go after signing in: only pages of this tool, never an address from outside.
@@ -63,8 +103,16 @@ def login():
                         '<p style="font:16px system-ui;margin:40px">Signing in is not set up yet: this tool has '
                         'no OAuth consumer. <a href="/">Back</a></p>', status=503, mimetype='text/html')
     session['state'] = secrets.token_urlsafe(16)
-    return redirect(r2c.META + 'authorize?' + requests.compat.urlencode(
-        {'response_type': 'code', 'client_id': cfg['client_id'], 'state': session['state']}))
+    authorize = r2c.META + 'authorize?' + requests.compat.urlencode(
+        {'response_type': 'code', 'client_id': cfg['client_id'], 'state': session['state']})
+    if oauth_pending(cfg['client_id'], int(time.monotonic() // 120)):
+        page = render_template_string(PENDING, client_id=cfg['client_id'], authorize=authorize,
+                                      connecting=nxt == '/connect')
+        return Response(page, mimetype='text/html', headers={
+            'Cache-Control': 'no-store', 'Content-Security-Policy': "frame-ancestors 'none'",
+            'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
+        })
+    return redirect(authorize)
 
 
 @app.route('/oauth-callback')
@@ -181,9 +229,9 @@ CONNECT = """<!DOCTYPE html>
 button{font:inherit;padding:8px 20px;border:1px solid #36c;background:#36c;color:#fff;border-radius:2px;cursor:pointer}
 button:disabled{opacity:.5;cursor:default}small{color:#54595d}#msg{margin-top:16px}</style></head><body>
 <h1>Connect the converter</h1>
-<p>Let the Commons batch uploader send camera raw files to this tool as <b>@@USER@@</b>.</p>
-<p><small>The tool develops each file, puts the result into your own Commons upload stash and deletes the
-raw file and the developed file as soon as that is done. You publish the file yourself from the uploader.
+<p>Let the Commons batch uploader send camera raw files and videos to this tool as <b>@@USER@@</b>.</p>
+<p><small>The tool develops raw photos or converts videos to WebM, puts the result into your own
+Commons upload stash and deletes both files from the converter. You publish the file yourself from the uploader.
 You can disconnect any time from the uploader.</small></p>
 <p><button id="allow">Allow</button></p><p id="msg"></p>
 <script>
