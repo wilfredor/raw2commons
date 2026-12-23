@@ -31,7 +31,7 @@ a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
 p{margin:6px 0}
 </style></head><body>
 <header><div class="wrap"><h1>Import from Internet Archive</h1><span class="who" id="who"></span></div></header>
-<div class="intro"><div class="wrap"><p>Brings the camera raw files you keep at Internet Archive to Wikimedia Commons. It finds the raw file of each photo you already uploaded to Commons, by the camera serial number and the exact moment of the shot, develops it without any adjustment and uploads it as a TIFF next to that photo, with the same description, so anyone can work from your original.</p></div></div>
+<div class="intro"><div class="wrap"><p>Brings the camera raw files you keep at Internet Archive to Wikimedia Commons. It finds the raw file of each photo you already uploaded to Commons, by the camera serial number and the exact moment of the shot, develops it without editing it, keeping its highlights, and uploads it as a TIFF next to that photo, with the same description, so anyone can work from your original.</p></div></div>
 <div class="wrap" id="app"><p class="dim" style="margin-top:20px">Loading…</p></div>
 <script>
 var D=null, busy=false;
@@ -73,7 +73,7 @@ function starred(d){
   var s=d.settings||{}, lic=d.licenses||{}, fm=d.formats||{}, n=s.stars||5, out=((d.job.found||{}).out)||[];
   var h='<div class="card"><h2 style="margin-top:0">Your photographs starred in the camera</h2>';
   if(editing){
-    return h+'<p>Star in the camera the photographs you want on Commons, before you upload their raw files to Internet Archive. Each one is published by itself, developed with the camera white balance and nothing else. Photographs with any other number of stars, or none, are never published this way. Taking the stars away later in the camera does not stop a raw file that is already at Internet Archive.</p>'+
+    return h+'<p>Star in the camera the photographs you want on Commons, before you upload their raw files to Internet Archive. Each one is published by itself, developed with the camera white balance and as bright as its highlights allow, with no other edit. Photographs with any other number of stars, or none, are never published this way. Taking the stars away later in the camera does not stop a raw file that is already at Internet Archive.</p>'+
     '<p class="dim">It only looks at raw files uploaded to Internet Archive after you turn this on or change the number of stars, from a camera you already have photographs of on Commons.</p>'+
     '<p class="dim">These settings are yours alone: nobody else sees or changes them.</p>'+
     '<label for="stars">Stars of the photographs to publish</label><select id="stars">'+[5,4,3,2,1].map(function(k){return '<option value="'+k+'"'+(k==n?' selected':'')+'>'+'★★★★★'.slice(0,k)+'</option>'}).join('')+'</select>'+

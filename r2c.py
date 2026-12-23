@@ -2,7 +2,7 @@
 
 A photographer's camera raw files at Internet Archive are matched to the JPGs they uploaded to
 Commons themselves (camera serial number, time of the shot and its fraction of a second, all read
-from the EXIF), then each raw is developed without any adjustment and uploaded next to its JPG,
+from the EXIF), then each raw is developed without any edit and uploaded next to its JPG,
 with the JPG's description, under the photographer's own account (OAuth).
 """
 import contextlib
@@ -35,7 +35,11 @@ SUFFIX = ' (original raw).tif'
 TRACKING = 'Unedited originals uploaded with raw2commons'
 SETTLED = ('uploaded', 'exists', 'gone', 'skipped')
 STARS = 5              # the rating of a photograph that is to go to Commons, unless its user chose another
-DEVELOPED = 'Developed with LibRaw (camera white balance, no other adjustment)'  # says that a page is ours
+# LibRaw makes the picture brighter until this part of it is white. Its default, a hundredth, burns the
+# highlights of every photograph, also when the sensor had kept them. A few pixels are let go: the hot ones.
+WHITE = 0.00001
+HOW = 'camera white balance, brightness set not to burn the highlights'
+DEVELOPED = 'Developed with LibRaw (%s, no other adjustment)' % HOW  # says that a page is ours
 STARRED_FORMATS = {'both': 'A JPG and a 16-bit TIFF', 'jpg': 'Only a JPG'}
 LICENSES = {'cc-zero': 'CC0', 'cc-by-4.0': 'CC BY 4.0', 'cc-by-sa-4.0': 'CC BY-SA 4.0'}
 
@@ -587,7 +591,7 @@ def starred_page(user, row, date, camera, category, license, tif=False, alone=Fa
 # ---------------------------------------------------------------- the file itself
 
 def develop(raw_path, out_path, fmt='tiff16', bits=None):
-    """Develops a raw file (camera white balance, nothing else) into tiff16, tiff8, png16 or jpeg
+    """Develops a raw file (camera white balance, as bright as the highlights allow) into tiff16, tiff8, png16 or jpeg
     (quality 95) with the camera EXIF; returns (width, height). bits=8 or 16 is the older way of
     asking for a TIFF and still works, also as the third positional argument."""
     import rawpy
@@ -598,7 +602,7 @@ def develop(raw_path, out_path, fmt='tiff16', bits=None):
     if fmt not in FORMATS:
         raise ValueError('unknown format %r' % (fmt,))
     with rawpy.imread(raw_path) as raw:
-        rgb = raw.postprocess(use_camera_wb=True, output_bps=16)
+        rgb = raw.postprocess(use_camera_wb=True, output_bps=16, auto_bright_thr=WHITE)
     if FORMATS[fmt][1] == 8:
         # Rounded, not cut: a shift alone makes every picture a little darker.
         # Done in uint16 (>>8 is at most 255, so the sum is at most 256): a uint32 copy of a 60 MP
@@ -740,11 +744,11 @@ def camera_name(make, model):
 
 
 def tiff_source(jpg_title, item, raw, bits, camera=''):
-    return ('{{own}}. Unedited version of [[:%s]], developed with LibRaw (camera white balance, %d bits per '
+    return ('{{own}}. Unedited version of [[:%s]], developed with LibRaw (%s, %d bits per '
             'channel, no other adjustment) from the unprocessed raw file as %s recorded it: '
             "'''[https://archive.org/download/%s/%s %s]''' at the Internet Archive "
             '([https://archive.org/details/%s item %s]).') % (
-        jpg_title, bits, ('the ' + camera) if camera else 'the camera', item,
+        jpg_title, HOW, bits, ('the ' + camera) if camera else 'the camera', item,
         urllib.parse.quote(raw), raw, item, item)
 
 

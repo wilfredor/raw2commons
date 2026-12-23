@@ -740,6 +740,30 @@ class Worker(unittest.TestCase):
         self.assertEqual(out.stdout.strip(), 'ok', out.stderr)
 
 
+class Highlights(unittest.TestCase):
+    """LibRaw's own brightness burns a hundredth of every picture: develop() must not leave it alone."""
+
+    def test_the_setting_reaches_libraw(self):
+        import numpy as np
+        import rawpy
+        raw = mock.MagicMock()
+        raw.__enter__.return_value.postprocess.return_value = np.zeros((4, 6, 3), 'uint16')
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(rawpy, 'imread', return_value=raw), \
+                mock.patch.object(r2c, 'copy_exif'):
+            for fmt in r2c.FORMATS:
+                r2c.develop('x.nef', os.path.join(d, 'o'), fmt)
+        calls = raw.__enter__.return_value.postprocess.call_args_list
+        self.assertEqual(len(calls), len(r2c.FORMATS))
+        for c in calls:
+            self.assertLessEqual(c[1]['auto_bright_thr'], 0.0001)
+            self.assertTrue(c[1]['use_camera_wb'])
+
+    def test_the_pages_say_how(self):
+        self.assertIn(r2c.HOW, r2c.tiff_source('File:A.jpg', 'i', 'a.nef', 16, 'Nikon Z 7II'))
+        self.assertIn('16 bits per channel', r2c.tiff_source('File:A.jpg', 'i', 'a.nef', 16))
+        self.assertIn(r2c.HOW, r2c.DEVELOPED)
+
+
 @unittest.skipUnless(os.path.exists(SAMPLE), 'no sample raw file')
 class Develop(unittest.TestCase):
     @classmethod
