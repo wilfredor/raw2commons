@@ -53,6 +53,11 @@ class Choice(unittest.TestCase):
         del none['stars']
         self.assertEqual(self.pick(raws + [none]), (['S5.NEF'], []))
 
+    def test_another_number_of_stars(self):
+        raws = [raw('S%d.NEF' % s, stars=s, sub=str(20 + s)) for s in (-1, 0, 1, 2, 3, 4, 5)]
+        rows = r2c.starred(raws, [jpg()], {}, SINCE, 'Me', {'111'}, 3)[0]
+        self.assertEqual([r['raw'] for r in rows], ['S3.NEF'])
+
     def test_only_what_came_after_turning_it_on(self):
         self.assertEqual(self.pick([raw('OLD.NEF', mtime=SINCE - 1), raw('NEW.NEF', mtime=SINCE, sub='48')])[0], ['NEW.NEF'])
         self.assertEqual(self.pick([raw()], since=float('inf')), ([], []))
@@ -116,6 +121,10 @@ class Choice(unittest.TestCase):
         self.assertIn(r2c.target(row['title']), a)
         self.assertIn(row['title'] + '|', b)
         self.assertNotIn(r2c.TRACKING, a)
+        alone = r2c.starred_page('Me', row, '2026-12-23 10:00:00', 'Nikon Z 7II', CAT, 'cc-zero', alone=True)
+        self.assertNotIn(r2c.SUFFIX, alone)
+        self.assertIn('|other versions=\n}}', alone)
+        self.assertEqual(alone.count('{{'), alone.count('}}'))
         self.assertIn(r2c.TRACKING, b)
 
 
@@ -210,6 +219,101 @@ class Flow(unittest.TestCase):
                                             'Photograph by Me, 2026-12-23 10-00-00 (DSC 0001) (original raw).tif'])
         job = self.get('job.json')
         self.assertEqual((job['phase'], job['only'], job['auto']), ('finished', None, False))
+
+    def choose(self, **change):
+        self.put('settings.json', dict(self.get('settings.json'), **change))
+
+    def test_only_the_jpg(self):
+        self.choose(formats='jpg')
+        for _ in range(2):
+            self.look()
+        self.assertEqual([n[-3:] for n in FakeCommons.sent], ['jpg'])
+        self.assertEqual(len(FakeCommons.listed), 1)
+        t = 'File:' + FakeCommons.sent[0]
+        self.assertNotIn('(original raw)', FakeCommons.pages[t][0])
+        st = self.get('state.json')[t]
+        self.assertEqual((st['result'], st['file']), ('uploaded', t))
+        # nor does the button bring its TIFF, or take the JPG for the original of a later edit
+        FakeCommons.pages['File:Edited.jpg'] = ('{{own}}', 'Me')
+        FakeCommons.extra = staticmethod(lambda: [jpg(t, dto='2026:12:23 10:00:00', sub='470'),
+                                                  jpg('File:Edited.jpg', dto='2026:12:23 10:00:00', sub='470')])
+        self.look(auto=False)
+        r2c.update_job(self.udir, phase='running')
+        self.go()
+        self.assertEqual(FakeCommons.sent[1:], ['Edited (original raw).tif'])
+
+    def test_only_the_jpg_chosen_after_the_tiff_failed(self):
+        FakeCommons.fail = '.tif'
+        self.look()
+        FakeCommons.fail = None
+        self.choose(formats='jpg')
+        t = 'File:' + FakeCommons.sent[0]
+        self.assertIn('(original raw)', FakeCommons.pages[t][0])
+        save = lambda c, title, text, ts, summary: FakeCommons.pages.__setitem__(title, (text, 'Me'))
+        with mock.patch.object(r2c, 'page_rev', lambda c, x: (x, FakeCommons.pages[x][0], 'ts')), \
+                mock.patch.object(r2c, 'save_page', save), \
+                mock.patch.object(worker, 'fetch', side_effect=AssertionError('nothing to download')):
+            for _ in range(2):
+                self.look()
+        self.assertEqual(len(FakeCommons.sent), 1)
+        self.assertTrue(self.get('state.json')[t]['jpg_only'])
+        self.assertIn('|other versions=\n}}', FakeCommons.pages[t][0])
+        self.assertEqual(self.get('job.json')['phase'], 'finished')
+
+    def test_a_lone_jpg_that_was_renamed_gets_no_tiff(self):
+        for formats, sent in (('jpg', 1), ('both', 2)):
+            self.setUp()
+            self.choose(formats='jpg')
+            self.look()
+            FakeCommons.pages['File:Real name.jpg'] = FakeCommons.pages.pop('File:' + FakeCommons.sent[0])
+            self.later('File:Real name.jpg')
+            self.choose(formats=formats)
+            self.look(auto=False)
+            r2c.update_job(self.udir, phase='running')
+            self.go()
+            self.assertEqual(len(FakeCommons.sent), sent, formats)
+
+    def test_a_photograph_begun_is_finished_with_other_stars(self):
+        FakeCommons.fail = '.tif'
+        self.look()
+        FakeCommons.fail = None
+        self.choose(stars=3, since=9000)
+        self.look()
+        self.assertEqual([n[-3:] for n in FakeCommons.sent], ['jpg', 'tif'])
+
+    def test_a_photograph_begun_waits_while_it_is_off(self):
+        FakeCommons.fail = '.tif'
+        self.look()
+        FakeCommons.fail = None
+        self.later('File:' + FakeCommons.sent[0])
+        self.choose(starred=False)
+        self.look(auto=False)
+        self.assertEqual(len(FakeCommons.sent), 1)
+        self.assertEqual([r.get('new') for r in self.get('queue.json')], [None])  # as any JPG: the button
+
+    def test_one_not_begun_is_not_let_in_by_other_stars(self):
+        FakeCommons.fail = '.jpg'
+        self.look()
+        FakeCommons.fail = None
+        self.choose(stars=3, since=9000)
+        self.look()
+        r2c.update_job(self.udir, phase='running', only=None, retry=[r['title'] for r in self.get('queue.json')])
+        self.go()
+        self.assertEqual(FakeCommons.sent, [])
+
+    def test_the_stars_the_user_chose(self):
+        self.raws[0]['stars'], self.raws[1]['stars'] = 4, 3
+        self.choose(stars=3)
+        self.look()
+        self.assertEqual([('0002' in n) for n in FakeCommons.sent], [True, True])
+
+    def test_the_maintenance_scripts_leave_a_lone_jpg(self):
+        self.choose(formats='jpg')
+        self.look()
+        with mock.patch.object(sys, 'argv', ['links.py', 'tiffs', '7']):
+            sys.modules.pop('links', None)
+            import links
+        self.assertEqual(links.pairs(), [])
 
     def test_the_next_look_does_nothing_and_does_not_list_commons(self):
         self.look()
@@ -525,6 +629,30 @@ class Settings(unittest.TestCase):
         self.assertFalse(self.saved()['starred'])
         self.post({'starred': True, 'category': 'Other', 'license': 'cc-by-4.0'})
         self.assertGreater(self.saved()['since'], 5)  # what came while it was off stays out
+
+    def test_stars_and_formats(self):
+        ok = {'starred': True, 'category': 'A', 'license': 'cc-zero'}
+        self.post(ok)
+        self.assertEqual((self.saved()['stars'], self.saved()['formats']), (5, 'both'))
+        r2c.save(os.path.join(self.udir, 'settings.json'), dict(self.saved(), since=5))
+        self.post(dict(ok, stars=5, formats='jpg'))
+        self.assertEqual((self.saved()['since'], self.saved()['formats']), (5, 'jpg'))
+        self.post(ok)  # a page loaded before these options existed
+        self.assertEqual((self.saved()['since'], self.saved()['formats']), (5, 'jpg'))
+        self.post(dict(ok, stars=4))
+        self.assertEqual(self.saved()['stars'], 4)
+        self.assertGreater(self.saved()['since'], 5)
+        before = self.saved()
+        for bad in ({'stars': 0}, {'stars': -1}, {'stars': 6}, {'stars': '5'}, {'stars': True}, {'stars': None},
+                    {'formats': 'tif'}, {'formats': []}):
+            self.assertEqual(self.post(dict(ok, **bad)).status_code, 400, bad)
+        self.assertEqual(self.saved(), before)
+
+    def test_settings_saved_before_these_options(self):
+        r2c.save(os.path.join(self.udir, 'settings.json'),
+                 {'starred': True, 'since': 5, 'ia_user': 'me', 'category': 'A', 'license': 'cc-zero'})
+        self.post({'starred': True, 'category': 'A', 'license': 'cc-zero', 'stars': 5, 'formats': 'both'})
+        self.assertEqual(self.saved()['since'], 5)
 
     def test_refused(self):
         for body in ({'starred': True, 'license': 'cc-zero'}, {'starred': True, 'category': 'A]] {{x}}', 'license': 'cc-zero'},

@@ -67,20 +67,25 @@ function scanning(job){
   return '<div class="card"><h2 style="margin-top:0">Looking for your raw files at @'+esc(job.ia_user)+'</h2><p>'+t+'</p>'+
   '<div class="bar"><div style="width:'+pct+'%"></div></div><p class="dim">You can close this page: the scan goes on.</p></div>'}
 
+function options(o,now){return Object.keys(o).map(function(k){return '<option value="'+esc(k)+'"'+(k==now?' selected':'')+'>'+esc(o[k])+'</option>'}).join('')}
+function nstars(n){return ['','one star','two stars','three stars','four stars','five stars'][n]}
 function starred(d){
-  var s=d.settings||{}, lic=d.licenses||{}, out=((d.job.found||{}).out)||[];
-  var h='<div class="card"><h2 style="margin-top:0">Photographs starred in the camera</h2>';
+  var s=d.settings||{}, lic=d.licenses||{}, fm=d.formats||{}, n=s.stars||5, out=((d.job.found||{}).out)||[];
+  var h='<div class="card"><h2 style="margin-top:0">Your photographs starred in the camera</h2>';
   if(editing){
-    return h+'<p>Give five stars in the camera to the photographs you want on Commons, before you upload their raw files to Internet Archive. Each one is published by itself, as a JPG and a TIFF developed with the camera white balance and nothing else. Photographs without five stars are never published this way. Taking the stars away later in the camera does not stop a raw file that is already at Internet Archive.</p>'+
-    '<p class="dim">It only looks at raw files uploaded to Internet Archive after you turn this on, from a camera you already have photographs of on Commons.</p>'+
+    return h+'<p>Star in the camera the photographs you want on Commons, before you upload their raw files to Internet Archive. Each one is published by itself, developed with the camera white balance and nothing else. Photographs with any other number of stars, or none, are never published this way. Taking the stars away later in the camera does not stop a raw file that is already at Internet Archive.</p>'+
+    '<p class="dim">It only looks at raw files uploaded to Internet Archive after you turn this on or change the number of stars, from a camera you already have photographs of on Commons.</p>'+
+    '<p class="dim">These settings are yours alone: nobody else sees or changes them.</p>'+
+    '<label for="stars">Stars of the photographs to publish</label><select id="stars">'+[5,4,3,2,1].map(function(k){return '<option value="'+k+'"'+(k==n?' selected':'')+'>'+'★★★★★'.slice(0,k)+'</option>'}).join('')+'</select>'+
+    '<label for="fm">What to publish</label><select id="fm">'+options(fm,s.formats||'both')+'</select>'+
     '<label for="cat">Commons category where they wait for a name, a description and categories</label><input id="cat" class="wide" placeholder="Category:…" value="'+esc(s.category||'')+'">'+
-    '<label for="lic">Licence</label><select id="lic">'+Object.keys(lic).map(function(k){return '<option value="'+esc(k)+'"'+(k==s.license?' selected':'')+'>'+esc(lic[k])+'</option>'}).join('')+'</select>'+
+    '<label for="lic">Licence</label><select id="lic">'+options(lic,s.license)+'</select>'+
     '<div class="row" style="margin-top:16px"><button onclick="saveStarred(true)">'+(s.starred?'Save':'Publish them automatically')+'</button><button class="quiet" onclick="edit(false)">Cancel</button></div><div class="err" id="serr"></div></div>'}
-  if(!s.starred) h+='<p>Photographs with five stars can go to Commons by themselves, without a JPG of yours there first.</p><div class="row" style="margin-top:12px"><button class="quiet" onclick="edit(true)">Set it up</button></div>';
-  else h+='<p><span class="ok">On.</span> Those with five stars go to <a href="'+wiki('Category:'+s.category)+'">'+esc(s.category)+'</a> under '+esc(lic[s.license]||s.license)+'.</p>'+
-    '<p class="dim">Internet Archive is looked at every three hours'+(d.job.scanned_at?', last on '+when(d.job.scanned_at):'')+'.</p>'+
-    '<div class="row" style="margin-top:12px"><button class="quiet" onclick="edit(true)">Change</button><button class="quiet" onclick="saveStarred(false)">Turn off</button></div>';
-  if(s.starred&&out.length) h+='<p style="margin-top:14px">Five stars, but not published:</p>'+out.map(function(o){return '<p class="dim">'+esc(o.raw)+' at '+esc(o.item)+': '+esc(o.why)+'</p>'}).join('');
+  if(!s.starred) h+='<p>The photographs you star in the camera can go to Commons by themselves, without a JPG of yours there first. You choose the stars, the category and the licence.</p><div class="row" style="margin-top:12px"><button class="quiet" onclick="edit(true)">Set it up</button></div>';
+  else h+='<p><span class="ok">On for your account.</span> Those with '+nstars(n)+' go to <a href="'+wiki('Category:'+s.category)+'">'+esc(s.category)+'</a> under '+esc(lic[s.license]||s.license)+', '+(s.formats=='jpg'?'only as a JPG':'as a JPG and a 16-bit TIFF')+'.</p>'+
+    '<p class="dim">These settings are yours alone. Internet Archive is looked at every three hours'+(d.job.scanned_at?', last on '+when(d.job.scanned_at):'')+'.</p>'+
+    '<div class="row" style="margin-top:12px"><button class="quiet" onclick="edit(true)">Change your settings</button><button class="quiet" onclick="saveStarred(false)">Turn off</button></div>';
+  if(s.starred&&out.length) h+='<p style="margin-top:14px">Starred, but not published:</p>'+out.map(function(o){return '<p class="dim">'+esc(o.raw)+' at '+esc(o.item)+': '+esc(o.why)+'</p>'}).join('');
   return h+'<div class="err" id="serr"></div></div>'}
 
 function scanned(d){
@@ -114,7 +119,7 @@ function running(d){
       r.result=='failed'?'<span class="bad">failed</span><br><span class="dim">'+esc(r.why)+'</span>':
       r.result=='skipped'?'left out<br><span class="dim">'+esc(r.why)+'</span>':'<span class="dim">'+(r.result=='exists'?'was there already':'the JPG is gone')+'</span>';
     return '<tr><td>'+(r.result=='uploaded'||r.result=='exists'?'<a href="'+wiki(f)+'"><img loading="lazy" src="'+thumb(f)+'"></a>':'')+'</td>'+
-    '<td><a href="'+wiki(f)+'">'+esc(f.replace(/^File:/,''))+'</a><br><span class="dim">raw of <a href="'+wiki(r.jpg)+'">'+esc(r.jpg.replace(/^File:/,''))+'</a></span></td>'+
+    '<td><a href="'+wiki(f)+'">'+esc(f.replace(/^File:/,''))+'</a><br><span class="dim">'+(r.jpg_only?'from its starred raw, only as a JPG':'raw of <a href="'+wiki(r.jpg)+'">'+esc(r.jpg.replace(/^File:/,''))+'</a>')+'</span></td>'+
     '<td>'+res+'</td><td class="dim" style="white-space:nowrap">'+when(r.at)+'</td></tr>'}).join('')+'</table></div>';
   return h}
 
@@ -132,9 +137,9 @@ function render(){
   if(p!='scan'&&p!='scanning') a.firstElementChild.insertAdjacentHTML('afterend',starred(d));
 }
 var editing=false;
-function edit(on){editing=on;render();if(on)document.getElementById('cat').focus()}
+function edit(on){editing=on;render();if(on)document.getElementById('stars').focus()}
 function saveStarred(on){
-  var b=on?{starred:true,category:document.getElementById('cat').value,license:document.getElementById('lic').value}:{starred:false};
+  var b=on?{starred:true,category:document.getElementById('cat').value,license:document.getElementById('lic').value,stars:Number(document.getElementById('stars').value),formats:document.getElementById('fm').value}:{starred:false};
   fetch('api/settings',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'raw2commons'},body:JSON.stringify(b)})
   .then(function(r){return r.json()}).then(function(d){
     if(d.error){document.getElementById('serr').textContent=d.error;return}

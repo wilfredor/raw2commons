@@ -28,6 +28,8 @@ def pairs():
     state = r2c.load(os.path.join(udir, 'state.json'), {})
     out = []
     for jpg, v in state.items():
+        if v.get('jpg_only'):
+            continue
         if v.get('result') == 'uploaded':
             out.append((jpg, v['file'], True))
         elif v.get('same_raw') and v.get('file'):

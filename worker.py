@@ -80,12 +80,13 @@ def scan(udir):
             r.update(cache.get('%s/%s' % (r['item'], r['name']), {}))
 
         made = r2c.load(os.path.join(udir, 'starred.json'), {}, strict=True)
-        wanted = r2c.candidates(raws, made, since)
+        stars = conf.get('stars', r2c.STARS)
+        wanted = r2c.candidates(raws, made, since, stars)
         shots = {r2c.shot(r) for r in wanted}
         if auto and (not shots or shots <= set(job.get('held') or [])
                      and time.time() - job.get('listed_at', 0) < LIST_EVERY):
             # Nothing new to publish: the user's uploads need not be listed. The queue only loses the
-            # photographs that have no five stars any more.
+            # photographs that do not have their stars any more.
             path = os.path.join(udir, 'queue.json')
             queue = r2c.load(path, [])
             keep = [r for r in queue if not r.get('new') or r.get('shot') in shots]
@@ -97,7 +98,7 @@ def scan(udir):
         uploads = list(c.uploads(user, progress=lambda n: r2c.update_job(
             udir, scan={'step': 'commons', 'items': len(items), 'raws': len(raws), 'files': n})))
         cameras = r2c.own_cameras(c, {r['serial'] for r in wanted if r.get('serial')}, uploads, user)
-        new, out, matched = r2c.starred(raws, uploads, made, since, user, cameras)
+        new, out, matched = r2c.starred(raws, uploads, made, since, user, cameras, stars)
         begun = {r['shot'] for r in new}
         found = [r for r in r2c.match(raws, uploads) if r['shot'] not in begun]
         if conf.get('starred'):
@@ -160,7 +161,7 @@ def same_raw(state, queue, row):
     for r in queue:
         st = state.get(r['title'], {})
         if r['title'] != row['title'] and r['item'] == row['item'] and r['raw'] == row['raw'] \
-                and st.get('result') in ('uploaded', 'exists'):
+                and st.get('result') in ('uploaded', 'exists') and not st.get('jpg_only'):
             return st.get('file')
     return None
 
@@ -189,7 +190,7 @@ def fetch(row, raw_path):
 
 
 def upload_starred(udir, c, user, row, conf, raw_path, jpg_path, tif_path):
-    """Publishes the JPG and the TIFF of a raw starred in the camera. Each step is written down, so an
+    """Publishes the JPG and, unless the user wants only that, the TIFF of a raw starred in the camera. Each step is written down, so an
     interrupted one carries on, and a page someone deleted is not made again."""
     path = os.path.join(udir, 'starred.json')
 
@@ -209,28 +210,40 @@ def upload_starred(udir, c, user, row, conf, raw_path, jpg_path, tif_path):
         return {'result': 'skipped', 'why': 'another file has the name %s' % jpg}
     if page:
         jpg = page[0]  # it may have a real name by now
+    alone = conf.get('formats') == 'jpg'
     tif, size = r2c.target(jpg), 0
-    if not page or not c.exists(tif):
+    if not page or not (alone or c.exists(tif)):
         fetch(row, raw_path)
         # The last word is what the file itself says: it may have been replaced since it was read.
         with open(raw_path, 'rb') as f:
             head = r2c.read_head(f.read(r2c.HEAD))
-        if head['stars'] != r2c.STARS or r2c.shot(dict(head, name=row['raw'])) != row['shot']:
-            return {'result': 'skipped', 'why': 'its raw file was replaced and is not the one with five stars'}
+        if (not row.get('begun') and head['stars'] != conf.get('stars', r2c.STARS)) or r2c.shot(dict(head, name=row['raw'])) != row['shot']:
+            return {'result': 'skipped', 'why': 'its raw file was replaced and is not the one that had the stars'}
         meta = r2c.raw_meta(raw_path)
         camera = r2c.camera_name(meta['make'], meta['model'])
         about = (user, dict(row, title=jpg), meta['date'], camera, conf['category'], conf['license'])
         summary = 'starred in the camera, developed from its camera raw file at Internet Archive (raw2commons)'
         if not page:
             r2c.develop(raw_path, jpg_path, fmt='jpeg')
+            size = os.path.getsize(jpg_path)
             note(pending=jpg)  # Commons may take it and the answer get lost
-            c.upload(jpg_path, jpg[len('File:'):], r2c.starred_page(*about), 'Photograph ' + summary)
+            c.upload(jpg_path, jpg[len('File:'):], r2c.starred_page(*about, alone=alone), 'Photograph ' + summary)
         note(jpg=jpg)
-        if not c.exists(tif):
+        if not alone and not c.exists(tif):
             r2c.develop(raw_path, tif_path, fmt='tiff16')
             size = os.path.getsize(tif_path)
             c.upload(tif_path, tif[len('File:'):], r2c.starred_page(*about, tif=True),
                      '16-bit TIFF of [[:%s]], %s' % (jpg, summary))
+    if alone:
+        note(jpg=jpg, done=True)
+        try:  # a page made when the TIFF was still to come
+            p = r2c.page_rev(c, jpg) if page and not c.exists(tif) else None
+            line = r2c.tiff_gallery(row['title'])
+            if p and line in p[1]:
+                r2c.save_page(c, p[0], p[1].replace(line, ''), p[2], 'Other versions: there is no TIFF')
+        except Exception as e:
+            r2c.log(udir, 'taking the TIFF off %s failed: %s' % (jpg, e))
+        return {'result': 'uploaded', 'file': jpg, 'mb': size >> 20, 'new': True, 'jpg_only': True}
     note(jpg=jpg, tif=tif)
     return {'result': 'uploaded', 'file': tif, 'mb': size >> 20, 'new': True}
 
@@ -272,7 +285,8 @@ def upload_one(udir):
         c = r2c.Commons(r2c.Account(udir))
         user = c.account.data.get('username')
         page = None if row.get('new') else c.page(key)
-        mine = r2c.load(os.path.join(udir, 'starred.json'), {}).get(row.get('shot'), {}).get('tif')
+        m = r2c.load(os.path.join(udir, 'starred.json'), {}).get(row.get('shot'), {})
+        mine = m.get('tif')
         if row.get('new'):
             result = upload_starred(udir, c, user, row, conf, raw_path, jpg_path, tif_path)
         elif not page:
@@ -284,6 +298,9 @@ def upload_one(udir):
                 result = {'result': 'skipped', 'why': 'the JPG was uploaded by %s' % uploader}
             elif not r2c.own_work(text):
                 result = {'result': 'skipped', 'why': 'the JPG is not marked as own work'}
+            elif m.get('done') and conf.get('formats') == 'jpg' and r2c.DEVELOPED in text:
+                # The JPG this made, which has another name by now.
+                result = {'result': 'skipped', 'why': 'published from its starred raw, only as a JPG'}
             elif c.exists(name):
                 result = {'result': 'exists', 'file': name}
             elif linked_original(c, text):

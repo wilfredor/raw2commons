@@ -171,7 +171,7 @@ def api_me():
     recent = [r['secs'] for r in rows[:20] if r.get('result') == 'uploaded' and r.get('secs')]
     per = (sum(recent) / len(recent) + 20) if recent else None
     return jsonify(signed_in=True, user=acc.data.get('username'), job=job, total=len(queue),
-                   counts=counts, pending=pending, settings=conf, licenses=r2c.LICENSES,
+                   counts=counts, pending=pending, settings=conf, licenses=r2c.LICENSES, formats=r2c.STARRED_FORMATS,
                    eta=int(per * pending) if per else None,
                    rows=rows[:500], preview=[r for r in queue if state.get(r['title'], {}).get('result') not in r2c.SETTLED][:60]
                    if job.get('phase') == 'scanned' else [])
@@ -193,7 +193,7 @@ def api_scan():
 
 @app.route('/api/settings', methods=['POST'])
 def api_settings():
-    """Whether the photographs with five stars in the camera go up by themselves."""
+    """Whether the photographs starred in the camera go up by themselves, which and how."""
     udir = action()
     body = request.json if isinstance(request.json, dict) else {}
     old = r2c.settings(udir)
@@ -209,15 +209,23 @@ def api_settings():
         return jsonify(error='Find your raw files at Internet Archive first.'), 400
     if body.get('license') not in r2c.LICENSES:
         return jsonify(error='Choose a licence.'), 400
+    stars, formats = body.get('stars', old.get('stars', r2c.STARS)), body.get('formats', old.get('formats', 'both'))
+    if type(stars) is not int or not 1 <= stars <= 5:
+        return jsonify(error='Choose from one to five stars.'), 400
+    if formats not in list(r2c.STARRED_FORMATS):
+        return jsonify(error='Choose what to publish.'), 400
     try:
         if not r2c.Commons().exists('Category:' + category):
             return jsonify(error='Commons has no page Category:%s. Create it first.' % category), 400
     except Exception:
         return jsonify(error='Commons did not answer. Try again in a moment.'), 503
-    # Only what is uploaded to Internet Archive from now on: never what was there before.
-    since = old.get('since') if old.get('starred') else int(time.time())
+    # Only what is uploaded to Internet Archive from now on: never what was there before. With another
+    # number of stars too, or photographs rated for something else would go up at once.
+    same = old.get('starred') and old.get('stars', r2c.STARS) == stars
+    since = old.get('since') if same else int(time.time())
     r2c.save(os.path.join(udir, 'settings.json'),
-             dict(starred=True, since=since, ia_user=ia, category=category, license=body['license']))
+             dict(starred=True, since=since, ia_user=ia, category=category, license=body['license'],
+                  stars=stars, formats=formats))
     if not r2c.load(os.path.join(udir, 'job.json'), {}).get('phase'):
         r2c.update_job(udir, phase='finished')  # where the looks start from
     return jsonify(ok=True)

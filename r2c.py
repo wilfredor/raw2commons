@@ -34,7 +34,9 @@ FORMATS = {'tiff16': ('.tif', 16), 'tiff8': ('.tif', 8), 'png16': ('.png', 16), 
 SUFFIX = ' (original raw).tif'
 TRACKING = 'Unedited originals uploaded with raw2commons'
 SETTLED = ('uploaded', 'exists', 'gone', 'skipped')
-STARS = 5              # the rating given in the camera to a photograph that is to go to Commons
+STARS = 5              # the rating of a photograph that is to go to Commons, unless its user chose another
+DEVELOPED = 'Developed with LibRaw (camera white balance, no other adjustment)'  # says that a page is ours
+STARRED_FORMATS = {'both': 'A JPG and a 16-bit TIFF', 'jpg': 'Only a JPG'}
 LICENSES = {'cc-zero': 'CC0', 'cc-by-4.0': 'CC BY 4.0', 'cc-by-sa-4.0': 'CC BY-SA 4.0'}
 
 # What a promoted or queued JPG carries that the unedited original has not earned.
@@ -454,8 +456,8 @@ def match(raws, uploads):
 # ---------------------------------------------------------------- photographs starred in the camera
 
 def settings(udir):
-    """{'starred': bool, 'since': when it was turned on, 'ia_user', 'category', 'license'}. Off unless asked
-    for, and only for the Internet Archive account it was turned on for."""
+    """{'starred': bool, 'since': when it was turned on, 'ia_user', 'category', 'license', 'stars': 1 to 5,
+    'formats': a key of STARRED_FORMATS}. Every user has their own. Off unless asked for, and only for the Internet Archive account it was turned on for."""
     conf = load(os.path.join(udir, 'settings.json'), {})
     if conf.get('starred') and conf.get('ia_user') != load(os.path.join(udir, 'job.json'), {}).get('ia_user'):
         conf['starred'] = False
@@ -464,12 +466,19 @@ def settings(udir):
 
 def allowed(row, conf):
     """False for a starred photograph queued before the user turned this off, or off and on again."""
-    return not row.get('new') or bool(conf.get('starred') and row.get('mtime', 0) >= conf.get('since', 0))
+    return not row.get('new') or bool(conf.get('starred')
+                                      and (row.get('begun') or row.get('mtime', 0) >= conf.get('since', 0)))
 
 
-def candidates(raws, made, since):
-    """The starred raws still to publish: those whose newest copy has five stars and reached Internet
-    Archive after the user turned this on. What was there before stays as it is, whatever its rating."""
+def begun(m):
+    """True for an entry of starred.json whose JPG is public and that is not finished: its TIFF is missing."""
+    return 'jpg' in m and not {'tif', 'done', 'gone', 'matched', 'skipped'} & set(m)
+
+
+def candidates(raws, made, since, stars=STARS):
+    """The starred raws still to publish: those whose newest copy has exactly those stars and reached Internet
+    Archive after the user turned this on. What was there before stays as it is, whatever its rating.
+    Those begun are finished whatever was chosen since: their JPG is public already."""
     newest, unknown = {}, set()
     for r in raws:
         if 'stars' in r:
@@ -479,8 +488,10 @@ def candidates(raws, made, since):
                 newest[shot(r)] = r
         elif r['mtime'] >= since:
             unknown.add(stem(r['name']))  # not read yet: it may be the same shot without its stars
-    return [r for s, r in newest.items() if r['stars'] == STARS and r['mtime'] >= since
-            and stem(r['name']) not in unknown and not {'tif', 'gone', 'matched', 'skipped'} & set(made.get(s, {}))]
+    on = since != float('inf')
+    return [r for s, r in newest.items()
+            if (r['stars'] == stars and r['mtime'] >= since or on and begun(made.get(s, {})))
+            and stem(r['name']) not in unknown and not {'tif', 'done', 'gone', 'matched', 'skipped'} & set(made.get(s, {}))]
 
 
 def own_cameras(c, serials, uploads, user):
@@ -496,7 +507,7 @@ def own_cameras(c, serials, uploads, user):
     return out
 
 
-def starred(raws, uploads, made, since, user, cameras):
+def starred(raws, uploads, made, since, user, cameras, stars=STARS):
     """(rows to upload, those left out and why, shots whose JPG is on Commons) for the starred raws.
 
     The name of an Internet Archive account is only typed in, so the camera must be one of the user's:
@@ -507,7 +518,7 @@ def starred(raws, uploads, made, since, user, cameras):
     for u in uploads:
         there.setdefault((u.get('serial') or '', u.get('dto')), []).append(frac(u.get('sub')))
     rows, out, matched = [], [], []
-    for r in sorted(candidates(raws, made, since), key=lambda r: (r.get('dto') or '', r['name'], r['item'])):
+    for r in sorted(candidates(raws, made, since, stars), key=lambda r: (r.get('dto') or '', r['name'], r['item'])):
         f, m = frac(r.get('sub')), made.get(shot(r), {})
         # Begun, and its TIFF is missing. 'pending' alone says that the upload was tried, not that it worked.
         title = m.get('jpg') or (m['pending'] if m.get('pending') in titles else None)
@@ -532,6 +543,8 @@ def starred(raws, uploads, made, since, user, cameras):
             continue
         rows.append({'title': title or starred_title(user, r), 'item': r['item'], 'raw': r['name'],
                      'mb': r['size'] >> 20, 'shot': shot(r), 'mtime': r['mtime'], 'new': True})
+        if begun(m):
+            rows[-1]['begun'] = True
     return rows, out, matched
 
 
@@ -544,10 +557,20 @@ def starred_title(user, r):
         user, day.replace(':', '-'), clock.replace(':', '-'), ' '.join(stem.split()))
 
 
-def starred_page(user, row, date, camera, category, license, tif=False):
-    """The page of the JPG, or of its TIFF, of a starred raw. It says what is still to be written."""
-    other = row['title'] if tif else target(row['title'])
-    source = ('{{own}}. Developed with LibRaw (camera white balance, no other adjustment) from the unprocessed '
+def gallery(title, caption):
+    return '<gallery>\n%s|%s\n</gallery>' % (title, caption)
+
+
+def tiff_gallery(jpg_title):
+    return gallery(target(jpg_title), 'The same photograph as a 16-bit TIFF')
+
+
+def starred_page(user, row, date, camera, category, license, tif=False, alone=False):
+    """The page of the JPG, or of its TIFF, of a starred raw. It says what is still to be written.
+    alone: there is no TIFF."""
+    other = '' if alone else gallery(row['title'], 'The same photograph as a JPG') if tif else \
+        tiff_gallery(row['title'])
+    source = ('{{own}}. ' + DEVELOPED + ' from the unprocessed '
               "raw file as %s recorded it: '''[%s %s]''' at the Internet Archive "
               '([https://archive.org/details/%s item %s]).') % (
         ('the ' + camera) if camera else 'the camera', ia_url(row['item'], row['raw']), row['raw'],
@@ -555,10 +578,9 @@ def starred_page(user, row, date, camera, category, license, tif=False):
     text = ('=={{int:filedesc}}==\n{{Information\n'
             '|description={{en|1=Photograph taken%s. Uploaded automatically: its name, description and '
             'categories are still to be written.}}\n|date=%s\n|source=%s\n|author=[[User:%s|%s]]\n|permission=\n'
-            '|other versions=<gallery>\n%s|%s\n</gallery>\n}}\n\n'
+            '|other versions=%s\n}}\n\n'
             '=={{int:license-header}}==\n{{self|%s}}\n\n[[Category:%s]]\n') % (
-        (' with a ' + camera) if camera else '', date or '', source, user, user, other,
-        'The same photograph as a JPG' if tif else 'The same photograph as a 16-bit TIFF', license, category)
+        (' with a ' + camera) if camera else '', date or '', source, user, user, other, license, category)
     return text + ('[[Category:%s]]\n' % TRACKING if tif else '')
 
 

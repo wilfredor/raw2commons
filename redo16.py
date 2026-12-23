@@ -26,7 +26,7 @@ def main():
     state = r2c.load(os.path.join(udir, 'state.json'), {})
     done = r2c.load(done_path, {})
     todo = [(k, v['file']) for k, v in state.items()
-            if v.get('result') == 'uploaded' and k not in done and k in queue]
+            if v.get('result') == 'uploaded' and not v.get('jpg_only') and k not in done and k in queue]
     if len(sys.argv) > 2:
         todo = todo[:int(sys.argv[2])]
     c = r2c.Commons(r2c.Account(udir))
