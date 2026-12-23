@@ -25,13 +25,13 @@ label{display:block;font-size:14px;margin:12px 0 4px}
 table{border-collapse:collapse;width:100%}
 td{padding:7px 8px;border-top:1px solid #eaecf0;vertical-align:middle}
 td img{width:96px;height:64px;object-fit:cover;display:block;background:#eaecf0;border-radius:3px}
-a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+a{color:var(--blue);text-decoration:none}a.home{color:inherit}a:hover{text-decoration:underline}
 .err{color:#d33;margin-top:8px}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 p{margin:6px 0}
 </style></head><body>
-<header><div class="wrap"><h1>Import from Internet Archive</h1><span class="who" id="who"></span></div></header>
-<div class="intro"><div class="wrap"><p>Brings the camera raw files you keep at Internet Archive to Wikimedia Commons. It finds the raw file of each photo you already uploaded to Commons, by the camera serial number and the exact moment of the shot, develops it without editing it, keeping its highlights, and uploads it as a TIFF next to that photo, with the same description, so anyone can work from your original.</p></div></div>
+<header><div class="wrap"><h1><a href="#" class="home">Import from Internet Archive</a></h1><span class="who" id="who"></span></div></header>
+<div class="intro" id="intro"><div class="wrap"><p>Brings the camera raw files you keep at Internet Archive to Wikimedia Commons. It finds the raw file of each photo you already uploaded to Commons, by the camera serial number and the exact moment of the shot, develops it without editing it, keeping its highlights, and uploads it as a TIFF next to that photo, with the same description, so anyone can work from your original.</p></div></div>
 <div class="wrap" id="app"><p class="dim" style="margin-top:20px">Loading…</p></div>
 <script>
 var D=null, busy=false;
@@ -40,7 +40,7 @@ function wiki(t){return 'https://commons.wikimedia.org/wiki/'+encodeURI(t.replac
 function thumb(t){return 'https://commons.wikimedia.org/w/index.php?title=Special:FilePath/'+encodeURIComponent(t.replace(/^File:/,''))+'&width=200'}
 function dur(s){if(s==null)return '–';var h=Math.floor(s/3600),m=Math.round(s%3600/60);return h?h+' h '+m+' min':m+' min'}
 function when(s){return s?new Date(s*1000).toLocaleString():''}
-function post(path,body){busy=true;editing=false;return fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'raw2commons'},body:JSON.stringify(body||{})})
+function post(path,body){busy=true;return fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'raw2commons'},body:JSON.stringify(body||{})})
   .then(function(r){return r.json()}).then(function(d){busy=false;if(d.error)alertBox(d.error);load();return d})}
 function alertBox(t){var e=document.getElementById('err');if(e)e.textContent=t}
 
@@ -69,24 +69,29 @@ function scanning(job){
 
 function options(o,now){return Object.keys(o).map(function(k){return '<option value="'+esc(k)+'"'+(k==now?' selected':'')+'>'+esc(o[k])+'</option>'}).join('')}
 function nstars(n){return ['','one star','two stars','three stars','four stars','five stars'][n]}
-function starred(d){
-  var s=d.settings||{}, lic=d.licenses||{}, fm=d.formats||{}, n=s.stars||5, out=((d.job.found||{}).out)||[];
-  var h='<div class="card"><h2 style="margin-top:0">Your photographs starred in the camera</h2>';
-  if(editing){
-    return h+'<p>Star in the camera the photographs you want on Commons, before you upload their raw files to Internet Archive. Each one is published by itself, developed with the camera white balance and as bright as its highlights allow, with no other edit. Photographs with any other number of stars, or none, are never published this way. Taking the stars away later in the camera does not stop a raw file that is already at Internet Archive.</p>'+
-    '<p class="dim">It only looks at raw files uploaded to Internet Archive after you turn this on or change the number of stars, from a camera you already have photographs of on Commons.</p>'+
+function looks(d){
+  return d.job.phase=='needs_login'?'Nothing is looked for until you <a href="login">sign in again</a>.':d.job.paused?'Nothing is looked for while it is paused.':
+    'Internet Archive is looked at every three hours'+(d.job.scanned_at?', last on '+when(d.job.scanned_at):'')+'.'}
+function starredNote(d){
+  var s=d.settings||{}, out=((d.job.found||{}).out)||[], bad=unsaved?'<p class="err">Your settings were not saved. '+esc(unsaved)+'</p>':'';
+  if(!s.starred) return bad+'<p class="dim" style="margin-top:14px">The photographs you star in the camera can go to Commons by themselves. Turn it on in <a href="#settings">Settings</a>.</p>';
+  return bad+'<p class="dim" style="margin-top:14px">Your photographs with '+nstars(s.stars||5)+' in the camera go to Commons by themselves, and wait in <a href="'+wiki('Category:'+s.category)+'">'+esc(s.category)+'</a>. '+looks(d)+' <a href="#settings">Settings</a></p>'+
+    (out.length?'<div class="card"><h2 style="margin-top:0">Starred, but not published</h2>'+out.map(function(o){return '<p class="dim">'+esc(o.raw)+' at '+esc(o.item)+': '+esc(o.why)+'</p>'}).join('')+'</div>':'')}
+
+function settings(d){
+  var s=d.settings||{}, n=s.stars||5;
+  var h='<p style="margin-top:20px"><a href="#">← Back to the import</a></p><h2 id="top" tabindex="-1" style="margin-top:10px;outline:0">Settings</h2>'+
     '<p class="dim">These settings are yours alone: nobody else sees or changes them.</p>'+
-    '<label for="stars">Stars of the photographs to publish</label><select id="stars">'+[5,4,3,2,1].map(function(k){return '<option value="'+k+'"'+(k==n?' selected':'')+'>'+'★★★★★'.slice(0,k)+'</option>'}).join('')+'</select>'+
-    '<label for="fm">What to publish</label><select id="fm">'+options(fm,s.formats||'both')+'</select>'+
+    '<div class="card"><h2 style="margin-top:0">Your photographs starred in the camera</h2>'+
+    '<p>'+(s.starred?'<span class="ok">On for your account.</span> '+looks(d):'<b>Off.</b> Nothing is published by itself.')+'</p>'+
+    '<p>Star in the camera the photographs you want on Commons, before you upload their raw files to Internet Archive. Each one is published by itself, developed with the camera white balance and as bright as its highlights allow, with no other edit. Photographs with any other number of stars, or none, are never published this way. Taking the stars away later in the camera does not stop a raw file that is already at Internet Archive.</p>'+
+    '<p class="dim">It only looks at raw files uploaded to Internet Archive after you turn this on or change the number of stars, from a camera you already have photographs of on Commons.</p>';
+  if(!d.job.ia_user) return h+'<p>To turn it on, first <a href="#">give your Internet Archive account</a> and find your raw files.</p></div>';
+  return h+'<label for="stars">Stars of the photographs to publish</label><select id="stars">'+[5,4,3,2,1].map(function(k){return '<option value="'+k+'"'+(k==n?' selected':'')+' aria-label="'+nstars(k)+'">'+'★★★★★'.slice(0,k)+'</option>'}).join('')+'</select>'+
+    '<label for="fm">What to publish</label><select id="fm">'+options(d.formats||{},s.formats||'both')+'</select>'+
     '<label for="cat">Commons category where they wait for a name, a description and categories</label><input id="cat" class="wide" placeholder="Category:…" value="'+esc(s.category||'')+'">'+
-    '<label for="lic">Licence</label><select id="lic">'+options(lic,s.license)+'</select>'+
-    '<div class="row" style="margin-top:16px"><button onclick="saveStarred(true)">'+(s.starred?'Save':'Publish them automatically')+'</button><button class="quiet" onclick="edit(false)">Cancel</button></div><div class="err" id="serr"></div></div>'}
-  if(!s.starred) h+='<p>The photographs you star in the camera can go to Commons by themselves, without a JPG of yours there first. You choose the stars, the category and the licence.</p><div class="row" style="margin-top:12px"><button class="quiet" onclick="edit(true)">Set it up</button></div>';
-  else h+='<p><span class="ok">On for your account.</span> Those with '+nstars(n)+' go to <a href="'+wiki('Category:'+s.category)+'">'+esc(s.category)+'</a> under '+esc(lic[s.license]||s.license)+', '+(s.formats=='jpg'?'only as a JPG':'as a JPG and a 16-bit TIFF')+'.</p>'+
-    '<p class="dim">These settings are yours alone. Internet Archive is looked at every three hours'+(d.job.scanned_at?', last on '+when(d.job.scanned_at):'')+'.</p>'+
-    '<div class="row" style="margin-top:12px"><button class="quiet" onclick="edit(true)">Change your settings</button><button class="quiet" onclick="saveStarred(false)">Turn off</button></div>';
-  if(s.starred&&out.length) h+='<p style="margin-top:14px">Starred, but not published:</p>'+out.map(function(o){return '<p class="dim">'+esc(o.raw)+' at '+esc(o.item)+': '+esc(o.why)+'</p>'}).join('');
-  return h+'<div class="err" id="serr"></div></div>'}
+    '<label for="lic">Licence</label><select id="lic">'+options(d.licenses||{},s.license)+'</select>'+
+    '<div class="row" style="margin-top:16px"><button class="save" onclick="saveStarred(true)">'+(s.starred?'Save':'Publish them automatically')+'</button>'+(s.starred?'<button class="save quiet" onclick="saveStarred(false)">Turn off</button>':'')+'</div><div id="serr" role="status" tabindex="-1" style="margin-top:8px;outline:0"></div></div>'}
 
 function scanned(d){
   var s=d.job.found||d.job.scan||{};
@@ -125,8 +130,11 @@ function running(d){
 
 function render(){
   var a=document.getElementById('app'), d=D;
-  document.getElementById('who').innerHTML=d.signed_in?esc(d.user)+' · <a href="#" onclick="post(\'logout\').then(function(){location.reload()});return false">sign out</a>':'';
+  document.getElementById('who').innerHTML=d.signed_in?esc(d.user)+' · <a href="#settings">Settings</a> · <a href="#" onclick="post(\'logout\').then(function(){location.reload()});return false">sign out</a>':'';
+  shown=d.signed_in&&location.hash=='#settings';
+  document.getElementById('intro').hidden=shown;
   if(!d.signed_in){a.innerHTML=signedOut();return}
+  if(shown){a.innerHTML=settings(d);return}
   var p=d.job.phase;
   if(again&&p!='scan'&&p!='scanning'){a.innerHTML=askIA(d.job);return}
   again=false;
@@ -134,21 +142,25 @@ function render(){
   else if(p=='scanned') a.innerHTML=scanned(d);
   else if(p=='running'||p=='finished'||(p=='needs_login'&&d.total)) a.innerHTML=running(d);
   else a.innerHTML=askIA(d.job);
-  if(p!='scan'&&p!='scanning') a.firstElementChild.insertAdjacentHTML('afterend',starred(d));
+  if(p!='scan'&&p!='scanning') a.firstElementChild.insertAdjacentHTML('afterend',starredNote(d));
 }
-var editing=false;
-function edit(on){editing=on;render();if(on)document.getElementById('stars').focus()}
+// The settings are a form: they are drawn when they are opened and after saving, not every ten seconds.
+var shown=false, unsaved='';
+window.addEventListener('hashchange',function(){if(!D)return;again=false;render();if(shown)unsaved='';window.scrollTo(0,0);if(shown)document.getElementById('top').focus()});
+function told(t,cls){var e=document.getElementById('serr');if(e){e.textContent=t;e.className=cls;e.focus()}else if(cls=='bad'){unsaved=t;if(!shown&&!again)render()}}
 function saveStarred(on){
   var b=on?{starred:true,category:document.getElementById('cat').value,license:document.getElementById('lic').value,stars:Number(document.getElementById('stars').value),formats:document.getElementById('fm').value}:{starred:false};
+  var bs=document.querySelectorAll('.save'), free=function(){bs.forEach(function(x){x.disabled=false})};
+  bs.forEach(function(x){x.disabled=true});unsaved='';told('Saving…','dim');
   fetch('api/settings',{method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'raw2commons'},body:JSON.stringify(b)})
   .then(function(r){return r.json()}).then(function(d){
-    if(d.error){document.getElementById('serr').textContent=d.error;return}
-    editing=false;load()}).catch(function(){document.getElementById('serr').textContent='That did not work. Try again.'})}
+    if(d.error){free();told(d.error,'bad');return}
+    return load(shown).catch(free).then(function(){told(on?'Saved.':'Turned off.','ok')})}).catch(function(){free();told('That did not work. Try again.','bad')})}
 function scan(){post('api/scan',{ia:document.getElementById('ia').value}).then(function(d){if(!d.error)again=false})}
 var again=false;
-function rescan(){again=true;editing=false;render()}
-function load(){fetch('api/me').then(function(r){return r.json()}).then(function(d){
+function rescan(){again=true;render()}
+function load(saved){return fetch('api/me').then(function(r){return r.json()}).then(function(d){
   var typing=document.activeElement&&document.activeElement.id=='ia';
-  D=d; if(!typing&&!busy&&!editing) render()})}
-load(); setInterval(load,10000);
+  D=d; if(saved||!typing&&!busy&&!(shown&&d.signed_in)) render()})}
+load(); setInterval(function(){load()},10000);
 </script></body></html>
