@@ -9,9 +9,11 @@ before the next file when enrich.stop exists there. It touches a file only if it
 uploaded by the same user, and leaves alone those whose page says that the data is there.
 """
 import os
+import re
 import shutil
 import sys
 import time
+import urllib.parse
 
 import r2c
 import rawtiff
@@ -36,6 +38,16 @@ def told(text, item):
     return text.replace(end, end + ' ' + r2c.INSIDE)
 
 
+def source(text):
+    """{item, raw} from the link to the raw file on the page of its TIFF, or None: a JPG renamed since then
+    has another title in the queue."""
+    links = set(re.findall(r"'''\[https://archive\.org/download/([^/\s\]]+)/(\S+) [^\]\n]*\]'''", text))
+    if len(links) != 1:
+        return None
+    item, raw = links.pop()
+    return {'item': item, 'raw': urllib.parse.unquote(raw)}
+
+
 def fetch(row):
     size = 0
     with r2c.IA.get(r2c.ia_url(row['item'], row['raw']), stream=True, timeout=600) as r:
@@ -56,6 +68,9 @@ def one(c, user, name, row):
         return 'skipped: last version by %s' % page[4]
     if r2c.INSIDE in page[1]:
         return 'there'
+    row = row or source(page[1])
+    if not row:
+        return 'skipped: its page does not say which is its raw file'
     fetch(row)
     w, h = r2c.develop(RAW, TIF, keep_raw=True)
     if not rawtiff.has_raw(TIF):
@@ -89,7 +104,7 @@ def main(uid, most=None):
     for _ in range(PASSES):  # Commons and Internet Archive have bad moments: what failed is tried again
         done = r2c.load(done_path, {})
         todo = [(k, v['file']) for k, v in sorted(state.items(), key=lambda i: -i[1].get('at', 0))
-                if v.get('result') == 'uploaded' and not v.get('jpg_only') and k in queue
+                if v.get('result') == 'uploaded' and not v.get('jpg_only')
                 and (done.get(k) or {}).get('result', 'failed').startswith('failed')][:most]
         if not todo:
             break
@@ -100,7 +115,7 @@ def main(uid, most=None):
                 return 0
             t = time.time()
             try:
-                result = one(c, user, name, queue[key])
+                result = one(c, user, name, queue.get(key))
             except r2c.NeedsLogin as e:
                 r2c.log(udir, 'enrich stopped:', e)
                 return 1

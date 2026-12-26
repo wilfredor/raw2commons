@@ -91,6 +91,17 @@ class Pass(unittest.TestCase):
         self.assertEqual((self.c.sent, self.saves), ([], []))
         self.assertEqual(self.done(), {'A': 'skipped: last version by Someone', 'B': 'there', 'C': 'gone'})
 
+    def test_a_jpg_renamed_since_then(self):
+        self.put('queue.json', [])
+        rows = []
+        with mock.patch.object(enrich, 'fetch', rows.append):
+            enrich.main('7')
+        self.assertEqual(rows, [{'item': 'it', 'raw': 'a.nef'}] * 3)
+        self.assertEqual(len(self.c.sent), 3)
+        self.assertEqual(enrich.source("'''[https://archive.org/download/i/d%20e/f%C3%A9.nef d e/fé.nef]'''"),
+                         {'item': 'i', 'raw': 'd e/fé.nef'})
+        self.assertIsNone(enrich.source('nothing'))
+
     def test_no_sensor_data_or_another_size_sends_nothing(self):
         self.raw = False
         enrich.main('7')
