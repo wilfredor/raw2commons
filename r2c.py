@@ -648,11 +648,22 @@ def develop(raw_path, out_path, fmt='tiff16', bits=None, keep_raw=False):
 EXIF_IMAGE = ('Make', 'Model', 'Artist', 'Copyright', 'DateTime')
 
 
+def read_exif(path):
+    """The EXIF of a raw file. pyexiv2 turns what Exiv2 only logs into an exception, and it logs maker
+    notes it cannot follow (Sony's inside a DNG): the rest of the EXIF is still good."""
+    import pyexiv2
+    pyexiv2.set_log_level(4)
+    try:
+        with pyexiv2.Image(path) as src:
+            return src.read_exif()
+    finally:
+        pyexiv2.set_log_level(2)
+
+
 def copy_exif(raw_path, out_path):
     import pyexiv2
     import rawpy
-    with pyexiv2.Image(raw_path) as src:
-        exif = src.read_exif()
+    exif = read_exif(raw_path)
     keep = {}
     for k, v in exif.items():
         _, group, tag = k.split('.', 2)
@@ -692,12 +703,10 @@ def _gps(value, ref, minus):
 def raw_meta(raw_path, size=None):
     """What the uploader fills its form with: {date, lat, lon, make, model, serial, artist, width,
     height}. Every key is there; what the raw does not say is None. size=(w, h) is the developed size."""
-    import pyexiv2
     out = dict(date=None, lat=None, lon=None, make=None, model=None, serial=None, artist=None,
                width=None, height=None)
     try:
-        with pyexiv2.Image(raw_path) as src:
-            e = src.read_exif()
+        e = read_exif(raw_path)
     except Exception:
         e = {}
     dto = str(e.get('Exif.Photo.DateTimeOriginal') or e.get('Exif.Image.DateTime') or '').strip()

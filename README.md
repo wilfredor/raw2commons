@@ -26,8 +26,9 @@ A DNG is a kind of TIFF, and a TIFF can hold several images. The 16-bit TIFFs th
 | `converter.py` | Continuous job that converts, one file at a time |
 | `worker.py` | Continuous job of the Internet Archive import |
 | `web/app.py`, `web/page.html` | The web service: sign-in, the import page, `/connect` and `/api/convert` |
+| `enrich.py` | One-off pass: a new version, with the sensor data inside, of the TIFFs published before that existed |
 | `links.py`, `redo16.py` | One-off passes of the import, kept for the record |
-| `test_convert.py`, `test_starred.py`, `test_rawtiff.py` | Tests, each run with `python` |
+| `test_convert.py`, `test_starred.py`, `test_rawtiff.py`, `test_enrich.py` | Tests, each run with `python` |
 
 ## On Toolforge
 
