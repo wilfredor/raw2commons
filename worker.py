@@ -23,6 +23,7 @@ import time
 import traceback
 
 import r2c
+import rawtiff
 
 PAUSE = 20          # seconds between two uploads
 AUTO_EVERY = 3 * 3600  # how often Internet Archive is looked at for new starred photographs
@@ -31,7 +32,7 @@ TRIES = 5           # of a starred photograph, one per look, before it waits for
 WORK = os.path.join(r2c.HOME, 'work')
 scanning = set()
 notes = threading.Lock()  # the scan of a user and their upload both write starred.json
-CODE = [os.path.abspath(__file__), os.path.abspath(r2c.__file__)]
+CODE = [os.path.abspath(m) for m in (__file__, r2c.__file__, rawtiff.__file__)]
 
 
 def scan(udir):
@@ -230,9 +231,9 @@ def upload_starred(udir, c, user, row, conf, raw_path, jpg_path, tif_path):
             c.upload(jpg_path, jpg[len('File:'):], r2c.starred_page(*about, alone=alone), 'Photograph ' + summary)
         note(jpg=jpg)
         if not alone and not c.exists(tif):
-            r2c.develop(raw_path, tif_path, fmt='tiff16')
+            r2c.develop(raw_path, tif_path, fmt='tiff16', keep_raw=True)
             size = os.path.getsize(tif_path)
-            c.upload(tif_path, tif[len('File:'):], r2c.starred_page(*about, tif=True),
+            c.upload(tif_path, tif[len('File:'):], r2c.starred_page(*about, tif=True, inside=rawtiff.has_raw(tif_path)),
                      '16-bit TIFF of [[:%s]], %s' % (jpg, summary))
     if alone:
         note(jpg=jpg, done=True)
@@ -314,7 +315,7 @@ def upload_one(udir):
                           'why': 'another edit of the same raw: its original is already on Commons as %s' % tif}
             else:
                 fetch(row, raw_path)
-                rw, rh = r2c.develop(raw_path, tif_path, bits=bits)
+                rw, rh = r2c.develop(raw_path, tif_path, bits=bits, keep_raw=True)
                 if w and h and (max(w, h) > max(rw, rh) * 1.01 or min(w, h) > min(rw, rh) * 1.01):
                     result = {'result': 'skipped', 'why': 'the JPG (%dx%d) is bigger than its raw (%dx%d): '
                               'a panorama or a stack' % (w, h, rw, rh)}
@@ -325,7 +326,8 @@ def upload_one(udir):
                         e = im.read_exif()
                     camera = r2c.camera_name(e.get('Exif.Image.Make'), e.get('Exif.Image.Model'))
                     c.upload(tif_path, name[len('File:'):],
-                             r2c.describe(title, text, row['item'], row['raw'], bits, camera),
+                             r2c.describe(title, text, row['item'], row['raw'], bits, camera,
+                                          rawtiff.has_raw(tif_path)),
                              'Unedited original of [[%s]], developed from its camera raw file at Internet '
                              'Archive (raw2commons)' % title)
                     result = {'result': 'uploaded', 'file': name, 'mb': size >> 20}

@@ -40,6 +40,9 @@ STARS = 5              # the rating of a photograph that is to go to Commons, un
 WHITE = 0.00001
 HOW = 'camera white balance, brightness set not to burn the highlights'
 DEVELOPED = 'Developed with LibRaw (%s, no other adjustment)' % HOW  # says that a page is ours
+# Said on the page of a TIFF that carries the sensor data (rawtiff.py), and looked for there by links.py.
+INSIDE = ("This file also contains the unprocessed data of the camera's sensor: download it, change its extension "
+          "from ''.tif'' to ''.dng'' and it opens as a camera raw file.")
 STARRED_FORMATS = {'both': 'A JPG and a 16-bit TIFF', 'jpg': 'Only a JPG'}
 LICENSES = {'cc-zero': 'CC0', 'cc-by-4.0': 'CC BY 4.0', 'cc-by-sa-4.0': 'CC BY-SA 4.0'}
 
@@ -569,9 +572,9 @@ def tiff_gallery(jpg_title):
     return gallery(target(jpg_title), 'The same photograph as a 16-bit TIFF')
 
 
-def starred_page(user, row, date, camera, category, license, tif=False, alone=False):
+def starred_page(user, row, date, camera, category, license, tif=False, alone=False, inside=False):
     """The page of the JPG, or of its TIFF, of a starred raw. It says what is still to be written.
-    alone: there is no TIFF."""
+    alone: there is no TIFF. inside: the TIFF carries the sensor data."""
     other = '' if alone else gallery(row['title'], 'The same photograph as a JPG') if tif else \
         tiff_gallery(row['title'])
     source = ('{{own}}. ' + DEVELOPED + ' from the unprocessed '
@@ -579,6 +582,8 @@ def starred_page(user, row, date, camera, category, license, tif=False, alone=Fa
               '([https://archive.org/details/%s item %s]).') % (
         ('the ' + camera) if camera else 'the camera', ia_url(row['item'], row['raw']), row['raw'],
         row['item'], row['item'])
+    if tif and inside:
+        source += ' ' + INSIDE
     text = ('=={{int:filedesc}}==\n{{Information\n'
             '|description={{en|1=Photograph taken%s. Uploaded automatically: its name, description and '
             'categories are still to be written.}}\n|date=%s\n|source=%s\n|author=[[User:%s|%s]]\n|permission=\n'
@@ -590,10 +595,12 @@ def starred_page(user, row, date, camera, category, license, tif=False, alone=Fa
 
 # ---------------------------------------------------------------- the file itself
 
-def develop(raw_path, out_path, fmt='tiff16', bits=None):
+def develop(raw_path, out_path, fmt='tiff16', bits=None, keep_raw=False):
     """Develops a raw file (camera white balance, as bright as the highlights allow) into tiff16, tiff8, png16 or jpeg
     (quality 95) with the camera EXIF; returns (width, height). bits=8 or 16 is the older way of
-    asking for a TIFF and still works, also as the third positional argument."""
+    asking for a TIFF and still works, also as the third positional argument.
+    keep_raw: a tiff16 also carries the values of the sensor (see rawtiff.py) when the raw allows it;
+    rawtiff.has_raw() says whether it did."""
     import rawpy
     if isinstance(fmt, int):
         fmt, bits = 'tiff16', fmt
@@ -601,13 +608,26 @@ def develop(raw_path, out_path, fmt='tiff16', bits=None):
         fmt = 'tiff8' if int(bits) == 8 else 'tiff16'
     if fmt not in FORMATS:
         raise ValueError('unknown format %r' % (fmt,))
+    inside = None
     with rawpy.imread(raw_path) as raw:
+        if keep_raw and fmt == 'tiff16':
+            import rawtiff
+            inside = rawtiff.sensor(raw)
         rgb = raw.postprocess(use_camera_wb=True, output_bps=16, auto_bright_thr=WHITE)
     if FORMATS[fmt][1] == 8:
         # Rounded, not cut: a shift alone makes every picture a little darker.
         # Done in uint16 (>>8 is at most 255, so the sum is at most 256): a uint32 copy of a 60 MP
         # picture costs several times its size and the converter has 2 GiB.
         rgb = ((rgb >> 8) + ((rgb >> 7) & 1)).clip(0, 255).astype('uint8')
+    if inside:
+        try:
+            rawtiff.write(out_path, rgb, inside, raw_meta(raw_path, rgb.shape[1::-1])['model'])
+            copy_exif(raw_path, out_path)
+            if rawtiff.intact(out_path, inside):
+                return rgb.shape[1], rgb.shape[0]
+            print('the sensor data did not come back equal, left out:', raw_path, flush=True)
+        except Exception as e:
+            print('the sensor data was left out of %s: %s: %s' % (raw_path, type(e).__name__, e), flush=True)
     if fmt in ('tiff16', 'tiff8'):
         import tifffile
         tifffile.imwrite(out_path, rgb, compression='zlib', predictor=2, photometric='rgb', metadata=None)
@@ -743,19 +763,21 @@ def camera_name(make, model):
     return ('%s %s' % (brand, model)).strip()
 
 
-def tiff_source(jpg_title, item, raw, bits, camera=''):
-    return ('{{own}}. Unedited version of [[:%s]], developed with LibRaw (%s, %d bits per '
+def tiff_source(jpg_title, item, raw, bits, camera='', inside=False):
+    """inside: the TIFF carries the sensor data."""
+    text = ('{{own}}. Unedited version of [[:%s]], developed with LibRaw (%s, %d bits per '
             'channel, no other adjustment) from the unprocessed raw file as %s recorded it: '
             "'''[https://archive.org/download/%s/%s %s]''' at the Internet Archive "
             '([https://archive.org/details/%s item %s]).') % (
         jpg_title, HOW, bits, ('the ' + camera) if camera else 'the camera', item,
         urllib.parse.quote(raw), raw, item, item)
+    return text + ' ' + INSIDE if inside else text
 
 
-def describe(jpg_title, jpg_text, item, raw, bits, camera=''):
+def describe(jpg_title, jpg_text, item, raw, bits, camera='', inside=False):
     """The JPG's page, made into the page of its unedited original."""
     text = DROP_CATEGORIES.sub('', DROP_TEMPLATES.sub('', jpg_text))
-    source = tiff_source(jpg_title, item, raw, bits, camera)
+    source = tiff_source(jpg_title, item, raw, bits, camera, inside)
     if re.search(r'\|\s*source\s*=', text):
         text = re.sub(r'(\|\s*source\s*=)[^\n|]*', lambda m: m.group(1) + source, text, count=1)
     versions = '<gallery>\n%s|Edited version\n</gallery>' % jpg_title

@@ -178,7 +178,7 @@ class Flow(unittest.TestCase):
             r = next(r for r in self.raws if r['name'] == name)
             return {k: r[k] for k in ('serial', 'dto', 'sub', 'model', 'stars')}
 
-        def develop(src, out, fmt='tiff16', bits=None):
+        def develop(src, out, fmt='tiff16', bits=None, keep_raw=False):
             import numpy
             import tifffile
             tifffile.imwrite(out, numpy.zeros((80, 100, 3), 'uint8'), photometric='rgb')

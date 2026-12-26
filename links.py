@@ -63,7 +63,7 @@ def do_tif(c, jpg, tif, main, queue, others):
     row = queue.get(jpg)
     new = text
     if row and re.search(r'\|\s*source\s*=\s*\{\{own\}\}\. Unedited version of', text):
-        src = r2c.tiff_source(jpg, row['item'], row['raw'], 16, camera(c, title))
+        src = r2c.tiff_source(jpg, row['item'], row['raw'], 16, camera(c, title), r2c.INSIDE in text)
         new = re.sub(r'(\|\s*source\s*=)[^\n]*', lambda m: m.group(1) + src, new, count=1)
     for other in others.get(r2c._norm(tif), []):
         new = r2c.add_other_version(new, other, 'Edited version') or new
