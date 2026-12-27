@@ -328,6 +328,8 @@ class Commons:
                 offset += len(chunk)
         r = self.call('POST', action='upload', filename=name, filekey=key, text=text, comment=comment,
                       token=self.token())['upload']
+        if r.get('result') == 'Warning' and overwrite and 'nochange' in (r.get('warnings') or {}):
+            return r  # its latest version is this very file: an earlier try got there, its answer did not get back
         if r.get('result') == 'Warning' and overwrite and set(r.get('warnings') or {}) == {'exists'}:
             # A new version of a file this tool made: the name being taken is the point.
             r = self.call('POST', action='upload', filename=name, filekey=r.get('filekey', key), text=text,

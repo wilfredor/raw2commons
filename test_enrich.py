@@ -129,5 +129,38 @@ class Pass(unittest.TestCase):
         self.assertEqual(self.c.sent, [])
 
 
+class SentTwice(unittest.TestCase):
+    """Commons can answer 504 to an upload it did save; the next try is told that nothing changes."""
+
+    def send(self, warnings, overwrite=True):
+        calls = []
+
+        def call(method, **p):
+            calls.append(p)
+            if p.get('stash'):
+                return {'upload': {'result': 'Success', 'filekey': 'k'}}
+            if p.get('ignorewarnings'):
+                return {'upload': {'result': 'Success'}}
+            return {'upload': {'result': 'Warning', 'warnings': warnings, 'filekey': 'k'}}
+        c = r2c.Commons.__new__(r2c.Commons)
+        c.call, c.token = call, lambda: 't'
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(b'x')
+            f.flush()
+            c.upload(f.name, 'A.tif', '', '', overwrite=overwrite)
+        return sum(not p.get('stash') for p in calls)
+
+    def test_the_same_file_counts_as_sent(self):
+        self.assertEqual(self.send({'exists': 'A.tif', 'nochange': {}}), 1)
+
+    def test_a_new_version_is_still_sent(self):
+        self.assertEqual(self.send({'exists': 'A.tif'}), 2)
+
+    def test_other_warnings_still_stop_it(self):
+        for warnings, over in (({'exists': 'A.tif', 'duplicate': ['B.tif']}, True), ({'exists': 'A.tif', 'nochange': {}}, False)):
+            with self.assertRaises(RuntimeError):
+                self.send(warnings, over)
+
+
 if __name__ == '__main__':
     unittest.main()
